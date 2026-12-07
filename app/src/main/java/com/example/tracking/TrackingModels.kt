@@ -71,6 +71,13 @@ data class TrackingConfig(
   val trackingFpsCap: Int = 30,
   val filterEnabled: Boolean = true,
   val showLandmarks: Boolean = true,
+  val glassStyle: com.example.spatial.GlassStyle = com.example.spatial.GlassStyle.LIQUID_GLASS,
+  val glassOpacity: Float = 0.72f,
+  val spatial3dEnabled: Boolean = true,
+  val antiDipEnabled: Boolean = true,
+  val ergonomicZoneEnabled: Boolean = true,
+  val spatialSoundEnabled: Boolean = true,
+  val showCalibrationBox: Boolean = false,
 )
 
 /**

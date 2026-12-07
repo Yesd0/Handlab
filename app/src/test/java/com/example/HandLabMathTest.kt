@@ -160,6 +160,101 @@ class HandLabMathTest {
     assertEquals(HandPose.FIST, fistPose)
   }
 
+  @Test
+  fun spatialProjection_anchorsWindowIn3dSpaceAndCullsBehind() {
+    val win =
+      com.example.spatial.SpatialWindowState(
+        id = "yt",
+        appType = com.example.spatial.SpatialAppType.YOUTUBE,
+        title = "YouTube",
+        roomId = "room_1",
+        anchorYawDeg = 0f,
+        anchorPitchDeg = 0f,
+      )
+
+    // Looking straight ahead -> centered with zero 3D tilt
+    val front =
+      com.example.spatial.SpatialProjectionMath.projectWindow(
+        window = win,
+        cameraYawDeg = 0f,
+        cameraPitchDeg = 0f,
+        spatial3dEnabled = true,
+        viewWidthPx = 1080f,
+        viewHeightPx = 2400f,
+        density = 2.75f,
+      )
+    assertTrue(front.isVisibleInFront)
+    assertEquals(540f, front.centerX, 0.5f)
+    assertEquals(0f, front.rotationYDeg, 0.1f)
+
+    // Turning 20 degrees right -> window shifts left and tilts in 3D perspective
+    val turned =
+      com.example.spatial.SpatialProjectionMath.projectWindow(
+        window = win,
+        cameraYawDeg = 20f,
+        cameraPitchDeg = 0f,
+        spatial3dEnabled = true,
+        viewWidthPx = 1080f,
+        viewHeightPx = 2400f,
+        density = 2.75f,
+      )
+    assertTrue(turned.isVisibleInFront)
+    assertTrue("Expected window to shift left of center, got ${turned.centerX}", turned.centerX < 400f)
+    assertTrue("Expected positive 3D rotationY tilt, got ${turned.rotationYDeg}", turned.rotationYDeg > 5f)
+
+    // Turning 110 degrees away (another wall/room) -> culled from front frustum
+    val behind =
+      com.example.spatial.SpatialProjectionMath.projectWindow(
+        window = win,
+        cameraYawDeg = 110f,
+        cameraPitchDeg = 0f,
+        spatial3dEnabled = true,
+        viewWidthPx = 1080f,
+        viewHeightPx = 2400f,
+        density = 2.75f,
+      )
+    assertFalse(behind.isVisibleInFront)
+  }
+
+  @Test
+  fun cursorPredictor_antiDipAimLockReturnsPreDipPosition() {
+    val predictor = CursorPredictor()
+    var nowNs = 1_000_000_000L
+    // Aim steady at (500, 400) for 6 frames (~100ms)
+    for (i in 1..6) {
+      nowNs += 16_666_667L
+      predictor.step(
+        frameTimeNanos = nowNs,
+        dtSec = 1f / 60f,
+        hasHand = true,
+        trackedScreenX = 500f,
+        trackedScreenY = 400f,
+        trackingSequenceId = i.toLong(),
+        predictionStrength = 0f,
+        isPinching = false,
+        viewWidth = 1080f,
+        viewHeight = 2400f,
+      )
+    }
+    // Sudden 35px downward finger dip on the final pinch frame
+    nowNs += 16_666_667L
+    predictor.step(
+      frameTimeNanos = nowNs,
+      dtSec = 1f / 60f,
+      hasHand = true,
+      trackedScreenX = 500f,
+      trackedScreenY = 435f,
+      trackingSequenceId = 7L,
+      predictionStrength = 0f,
+      isPinching = true,
+      viewWidth = 1080f,
+      viewHeight = 2400f,
+    )
+    val anchor = FloatArray(2)
+    predictor.sampleAimAnchor(nowNs, lookbackMs = 65L, outXY = anchor)
+    assertEquals(400f, anchor[1], 3f)
+  }
+
   private fun buildSyntheticHandFrame(thumbIndexGap: Float): MutableTrackingFrame {
     val frame = MutableTrackingFrame()
     frame.imageWidth = 1000

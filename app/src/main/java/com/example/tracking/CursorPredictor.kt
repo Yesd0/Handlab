@@ -5,15 +5,10 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Display-refresh-rate cursor interpolator & motion predictor.
+ * Display-refresh-rate cursor interpolator, motion predictor, ergonomic active-zone mapper,
+ * and Anti-Dip aim-lock buffer.
  *
- * Decouples the 60-120 Hz Compose render loop from the 30 fps ML tracking rate:
- * 1. Estimates velocity across tracking frames with low-pass damping so jitter never explodes.
- * 2. Predicts forward along velocity by [predictionStrength] * clamped lead time between ML frames.
- * 3. Smoothly interpolates toward the predicted target using frame-rate-independent exponential decay.
- * 4. Holds last position and eases out smoothly if tracking drops briefly, avoiding abrupt snaps.
- *
- * Strictly zero allocations in [step].
+ * Strictly zero allocations in [step] and [sampleAimAnchor].
  */
 class CursorPredictor {
   var x: Float = 0f
@@ -39,6 +34,13 @@ class CursorPredictor {
   private var velocityY = 0f
   private var dropoutElapsedSec = 0f
 
+  // Zero-allocation circular history for Anti-Dip Aim Lock (stores last ~120ms of smooth cursor poses)
+  private val histX = FloatArray(HISTORY_CAPACITY)
+  private val histY = FloatArray(HISTORY_CAPACITY)
+  private val histTimeNs = LongArray(HISTORY_CAPACITY)
+  private var histHead = 0
+  private var histCount = 0
+
   fun reset() {
     initialized = false
     lastSequenceId = -1L
@@ -54,6 +56,34 @@ class CursorPredictor {
     dropoutElapsedSec = 0f
     isVisible = false
     isHoldingDropout = false
+    histHead = 0
+    histCount = 0
+  }
+
+  /**
+   * Returns the cursor position from [lookbackMs] ago so pinch clicks land on the user's
+   * pre-pinch aim point instead of dipping downward as thumb & index close together.
+   */
+  fun sampleAimAnchor(nowNs: Long, lookbackMs: Long, outXY: FloatArray) {
+    if (histCount == 0) {
+      outXY[0] = x
+      outXY[1] = y
+      return
+    }
+    val targetTimeNs = nowNs - lookbackMs * 1_000_000L
+    var bestIdx = (histHead - 1 + HISTORY_CAPACITY) % HISTORY_CAPACITY
+    var bestDiff = Long.MAX_VALUE
+
+    for (i in 0 until histCount) {
+      val idx = (histHead - 1 - i + HISTORY_CAPACITY) % HISTORY_CAPACITY
+      val diff = kotlin.math.abs(histTimeNs[idx] - targetTimeNs)
+      if (diff < bestDiff) {
+        bestDiff = diff
+        bestIdx = idx
+      }
+    }
+    outXY[0] = histX[bestIdx]
+    outXY[1] = histY[bestIdx]
   }
 
   /**
@@ -70,6 +100,7 @@ class CursorPredictor {
     isPinching: Boolean,
     viewWidth: Float,
     viewHeight: Float,
+    ergonomicZoneEnabled: Boolean = false,
   ) {
     val safeDt = dtSec.coerceIn(0.001f, 0.05f)
 
@@ -82,12 +113,22 @@ class CursorPredictor {
       dropoutElapsedSec = 0f
       isHoldingDropout = false
 
+      val mappedX: Float
+      val mappedY: Float
+      if (ergonomicZoneEnabled && viewWidth > 1f && viewHeight > 1f) {
+        mappedX = remapErgonomicAxis(trackedScreenX, viewWidth, ERGONOMIC_ZONE_FRACTION)
+        mappedY = remapErgonomicAxis(trackedScreenY, viewHeight, ERGONOMIC_ZONE_FRACTION)
+      } else {
+        mappedX = trackedScreenX
+        mappedY = trackedScreenY
+      }
+
       if (!initialized) {
         initialized = true
-        x = trackedScreenX
-        y = trackedScreenY
-        targetX = trackedScreenX
-        targetY = trackedScreenY
+        x = mappedX
+        y = mappedY
+        targetX = mappedX
+        targetY = mappedY
         velocityX = 0f
         velocityY = 0f
         lastSequenceId = trackingSequenceId
@@ -95,10 +136,9 @@ class CursorPredictor {
       } else if (trackingSequenceId != lastSequenceId) {
         val trackDtSec = ((frameTimeNanos - lastTrackTimeNs) * 1e-9).toFloat()
         if (trackDtSec in 0.004f..0.25f) {
-          val rawVx = (trackedScreenX - targetX) / trackDtSec
-          val rawVy = (trackedScreenY - targetY) / trackDtSec
+          val rawVx = (mappedX - targetX) / trackDtSec
+          val rawVy = (mappedY - targetY) / trackDtSec
 
-          // Clamp velocity to avoid single-frame landmark glitches shooting off-screen
           val maxSpeed = maxOf(viewWidth, viewHeight, 1080f) * 3.5f
           val speed = hypot(rawVx, rawVy)
           val clampedVx: Float
@@ -112,7 +152,6 @@ class CursorPredictor {
             clampedVy = rawVy
           }
 
-          // Low-pass filter velocity estimate so micro-jitter doesn't cause overshoot
           val velBlend = 0.55f
           velocityX += (clampedVx - velocityX) * velBlend
           velocityY += (clampedVy - velocityY) * velBlend
@@ -121,37 +160,34 @@ class CursorPredictor {
           velocityY = 0f
         }
 
-        targetX = trackedScreenX
-        targetY = trackedScreenY
+        targetX = mappedX
+        targetY = mappedY
         lastSequenceId = trackingSequenceId
         lastTrackTimeNs = frameTimeNanos
       }
 
-      // Predict forward between ML frames without unbounded extrapolation
       val timeSinceTrackSec =
         ((frameTimeNanos - lastTrackTimeNs) * 1e-9).toFloat().coerceIn(0f, MAX_LEAD_WINDOW_SEC)
       val clampedStrength = predictionStrength.coerceIn(0f, 1f)
       val leadSec = min(timeSinceTrackSec + BASE_LATENCY_LEAD_SEC, MAX_LEAD_WINDOW_SEC) * clampedStrength
 
-      // Reduce prediction slightly while pinching for rock-steady precision placement
-      val effectiveLead = if (isPinching) leadSec * 0.65f else leadSec
+      val effectiveLead = if (isPinching) leadSec * 0.55f else leadSec
       val predictedX = (targetX + velocityX * effectiveLead).coerceIn(0f, maxOf(1f, viewWidth))
       val predictedY = (targetY + velocityY * effectiveLead).coerceIn(0f, maxOf(1f, viewHeight))
 
-      // Exponential critically-smooth tracking at display refresh rate
-      val followRate = if (isPinching) 32f else 28f
+      val followRate = if (isPinching) 30f else 28f
       val followAlpha = 1f - exp(-followRate * safeDt)
       x += (predictedX - x) * followAlpha
       y += (predictedY - y) * followAlpha
 
-      // Ease in visibility quickly
+      recordHistory(x, y, frameTimeNanos)
+
       val fadeInAlpha = 1f - exp(-24f * safeDt)
       visibilityAlpha += (1f - visibilityAlpha) * fadeInAlpha
       isVisible = visibilityAlpha > 0.01f
     } else if (initialized) {
       dropoutElapsedSec += safeDt
 
-      // Dampen residual velocity quickly so cursor glides to a gentle stop instead of drifting
       val damp = exp(-14f * safeDt)
       velocityX *= damp
       velocityY *= damp
@@ -159,14 +195,12 @@ class CursorPredictor {
       y = (y + velocityY * safeDt * 0.35f).coerceIn(0f, maxOf(1f, viewHeight))
 
       if (dropoutElapsedSec <= DROPOUT_HOLD_SEC) {
-        // Hold steady during brief occlusions / fast motion dropouts
         isHoldingDropout = true
         isVisible = true
       } else {
         isHoldingDropout = true
         val fadeProgress =
           ((dropoutElapsedSec - DROPOUT_HOLD_SEC) / DROPOUT_EASE_OUT_SEC).coerceIn(0f, 1f)
-        // Cubic smoothstep ease-out
         val smooth = fadeProgress * fadeProgress * (3f - 2f * fadeProgress)
         visibilityAlpha = 1f - smooth
         if (fadeProgress >= 1f) {
@@ -176,6 +210,7 @@ class CursorPredictor {
           initialized = false
           velocityX = 0f
           velocityY = 0f
+          histCount = 0
         }
       }
     } else {
@@ -185,10 +220,29 @@ class CursorPredictor {
     }
   }
 
+  private fun recordHistory(px: Float, py: Float, timeNs: Long) {
+    histX[histHead] = px
+    histY[histHead] = py
+    histTimeNs[histHead] = timeNs
+    histHead = (histHead + 1) % HISTORY_CAPACITY
+    if (histCount < HISTORY_CAPACITY) {
+      histCount++
+    }
+  }
+
+  private fun remapErgonomicAxis(coord: Float, extent: Float, activeFraction: Float): Float {
+    val norm = coord / extent
+    val margin = (1f - activeFraction) * 0.5f
+    val expanded = ((norm - margin) / activeFraction).coerceIn(0f, 1f)
+    return expanded * extent
+  }
+
   private companion object {
     const val BASE_LATENCY_LEAD_SEC = 0.016f
     const val MAX_LEAD_WINDOW_SEC = 0.055f
     const val DROPOUT_HOLD_SEC = 0.16f
     const val DROPOUT_EASE_OUT_SEC = 0.22f
+    const val ERGONOMIC_ZONE_FRACTION = 0.72f
+    const val HISTORY_CAPACITY = 16
   }
 }

@@ -32,15 +32,17 @@ import com.example.ui.theme.IceWhite
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.OpticalBlue
 import com.example.ui.theme.OpticalCyan
+import com.example.ui.theme.PalmEmerald
 import com.example.ui.theme.PinchMagenta
 import com.example.ui.theme.TwoHandViolet
 
 /**
  * 60-120 Hz zero-allocation spatial overlay drawing:
- * - Pinch-draggable precision test square
+ * - Optional calibration test square (toggleable inside Settings app)
  * - 21 hand landmarks, bone connections, and Left/Right labels for up to 2 hands
- * - Two-hand pinch distance tether
- * - Luminous circular cursor at the index fingertip with pinch expansion, color shift, and glow
+ * - Subtle 3D edge radar glow when floating room displays are off to the left or right
+ * - Two-hand pinch resize tether
+ * - Luminous circular cursor at index fingertip with pinch glow & Open-Palm dock-hold arc
  */
 @Composable
 fun SpatialOverlayCanvas(
@@ -50,22 +52,23 @@ fun SpatialOverlayCanvas(
 ) {
   val density = LocalDensity.current
 
-  // Pre-allocate all strokes, paints, and rects outside the per-frame DrawScope
   val drawAssets =
     remember(density) {
       with(density) {
         OverlayDrawAssets(
-          boneShadowStroke = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round),
-          boneStroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
-          pinchBridgeStroke = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+          boneShadowStroke = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round),
+          boneStroke = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round),
+          pinchBridgeStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
           twoHandBeamStroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
           cursorRingStroke = Stroke(width = 2.6.dp.toPx()),
-          cursorOuterRingStroke = Stroke(width = 1.2.dp.toPx()),
+          cursorOuterRingStroke = Stroke(width = 1.3.dp.toPx()),
+          palmArcStroke = Stroke(width = 3.4.dp.toPx(), cap = StrokeCap.Round),
           squareBorderStroke = Stroke(width = 2.dp.toPx()),
           squareBracketStroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
           squareCornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-          jointRadiusPx = 3.6.dp.toPx(),
-          tipRadiusPx = 5.4.dp.toPx(),
+          radarCornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+          jointRadiusPx = 3.4.dp.toPx(),
+          tipRadiusPx = 5.2.dp.toPx(),
           cursorBaseRadiusPx = 13.dp.toPx(),
           cursorPinchRadiusPx = 22.dp.toPx(),
           bracketLenPx = 16.dp.toPx(),
@@ -73,6 +76,9 @@ fun SpatialOverlayCanvas(
           badgePadHPx = 9.dp.toPx(),
           badgePadVPx = 5.dp.toPx(),
           badgeCornerPx = 8.dp.toPx(),
+          radarInsetPx = 12.dp.toPx(),
+          radarWidthPx = 6.dp.toPx(),
+          radarHeightPx = 56.dp.toPx(),
           labelPaint =
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
               color = IceWhite.toArgb()
@@ -80,13 +86,6 @@ fun SpatialOverlayCanvas(
               typeface = Typeface.MONOSPACE
               textAlign = Paint.Align.CENTER
               isFakeBoldText = true
-            },
-          subLabelPaint =
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-              color = IceWhite.copy(alpha = 0.85f).toArgb()
-              textSize = 10.dp.toPx()
-              typeface = Typeface.MONOSPACE
-              textAlign = Paint.Align.CENTER
             },
           badgeBgPaint =
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -105,25 +104,68 @@ fun SpatialOverlayCanvas(
     }
 
   Canvas(modifier = modifier.fillMaxSize().testTag("spatial_overlay_canvas")) {
-    // Reading renderTick inside DrawScope limits invalidation to the draw phase (no recomposition)
     @Suppress("UNUSED_VARIABLE")
     val tick = renderTick()
 
-    // 1. Pinch-draggable calibration test square
-    drawDraggableTestSquare(renderState.square, drawAssets)
+    // 1. Optional precision calibration test square
+    if (renderState.showCalibrationBox) {
+      drawDraggableTestSquare(renderState.square, drawAssets)
+    }
 
-    // 2. Hand skeleton landmarks, bones, and handedness badges
+    // 2. Subtle 3D off-screen window radar strips on left/right edges
+    drawOffscreenWindowRadar(renderState, drawAssets)
+
+    // 3. Hand skeleton landmarks, bones, and handedness badges
     if (renderState.showLandmarks) {
       drawHandSkeletons(renderState, drawAssets)
     }
 
-    // 3. Two-hand pinch tether line & live distance pill
+    // 4. Two-hand pinch tether line & live distance pill
     if (renderState.gestureSnapshot.isTwoHandPinching) {
       drawTwoHandPinchTether(renderState, drawAssets)
     }
 
-    // 4. Smooth 60-120 Hz luminous index-tip cursor
+    // 5. Smooth 60-120 Hz luminous index-tip cursor + Open-Palm dock charge ring
     drawSpatialCursor(renderState, drawAssets)
+  }
+}
+
+private fun DrawScope.drawOffscreenWindowRadar(
+  renderState: RenderLoopState,
+  assets: OverlayDrawAssets,
+) {
+  val midY = size.height * 0.5f
+  val halfH = assets.radarHeightPx * 0.5f
+
+  if (renderState.offscreenLeftCount > 0) {
+    drawRoundRect(
+      color = OpticalCyan.copy(alpha = 0.24f),
+      topLeft = Offset(assets.radarInsetPx - 3f, midY - halfH - 4f),
+      size = Size(assets.radarWidthPx + 6f, assets.radarHeightPx + 8f),
+      cornerRadius = assets.radarCornerRadius,
+    )
+    drawRoundRect(
+      color = OpticalCyan.copy(alpha = 0.85f),
+      topLeft = Offset(assets.radarInsetPx, midY - halfH),
+      size = Size(assets.radarWidthPx, assets.radarHeightPx),
+      cornerRadius = assets.radarCornerRadius,
+    )
+  }
+
+  if (renderState.offscreenRightCount > 0) {
+    val rightX = size.width - assets.radarInsetPx - assets.radarWidthPx
+    drawRoundRect(
+      color = OpticalCyan.copy(alpha = 0.24f),
+      topLeft = Offset(rightX - 3f, midY - halfH - 4f),
+      size = Size(assets.radarWidthPx + 6f, assets.radarHeightPx + 8f),
+      cornerRadius = assets.radarCornerRadius,
+    )
+    drawRoundRect(
+      color = OpticalCyan.copy(alpha = 0.85f),
+      topLeft = Offset(rightX, midY - halfH),
+      size = Size(assets.radarWidthPx, assets.radarHeightPx),
+      cornerRadius = assets.radarCornerRadius,
+    )
   }
 }
 
@@ -145,7 +187,6 @@ private fun DrawScope.drawDraggableTestSquare(
       else -> IceWhite.copy(alpha = 0.72f)
     }
 
-  // Subtle ambient bloom when hovered or locked
   if (square.isGrabbed || square.isHovered) {
     val bloomPad = if (square.isGrabbed) 10f else 6f
     drawRoundRect(
@@ -156,7 +197,6 @@ private fun DrawScope.drawDraggableTestSquare(
     )
   }
 
-  // Translucent obsidian glass body
   drawRoundRect(
     color =
       if (square.isGrabbed) {
@@ -171,7 +211,6 @@ private fun DrawScope.drawDraggableTestSquare(
     cornerRadius = assets.squareCornerRadius,
   )
 
-  // Hairline glass border
   drawRoundRect(
     color = if (square.isGrabbed || square.isHovered) accentColor else GlassBorder,
     topLeft = Offset(left, top),
@@ -180,7 +219,6 @@ private fun DrawScope.drawDraggableTestSquare(
     style = assets.squareBorderStroke,
   )
 
-  // Optical reticle corner ticks
   val inset = 10f
   val bLen = assets.bracketLenPx
   val bx0 = left + inset
@@ -197,22 +235,10 @@ private fun DrawScope.drawDraggableTestSquare(
   drawLine(accentColor, Offset(bx1, by1), Offset(bx1 - bLen, by1), assets.squareBracketStroke.width, StrokeCap.Round)
   drawLine(accentColor, Offset(bx1, by1), Offset(bx1, by1 - bLen), assets.squareBracketStroke.width, StrokeCap.Round)
 
-  // Precision center crosshair
   val cross = 9f
-  drawLine(
-    color = accentColor.copy(alpha = 0.85f),
-    start = Offset(square.centerX - cross, square.centerY),
-    end = Offset(square.centerX + cross, square.centerY),
-    strokeWidth = 1.6f,
-  )
-  drawLine(
-    color = accentColor.copy(alpha = 0.85f),
-    start = Offset(square.centerX, square.centerY - cross),
-    end = Offset(square.centerX, square.centerY + cross),
-    strokeWidth = 1.6f,
-  )
+  drawLine(accentColor.copy(alpha = 0.85f), Offset(square.centerX - cross, square.centerY), Offset(square.centerX + cross, square.centerY), 1.6f)
+  drawLine(accentColor.copy(alpha = 0.85f), Offset(square.centerX, square.centerY - cross), Offset(square.centerX, square.centerY + cross), 1.6f)
 
-  // Center status caption using pre-allocated native Paint
   val canvas = drawContext.canvas.nativeCanvas
   assets.labelPaint.color = accentColor.toArgb()
   val titleText = if (square.isGrabbed) "LOCKED" else if (square.isHovered) "PINCH NOW" else "TEST TARGET"
@@ -243,7 +269,6 @@ private fun DrawScope.drawHandSkeletons(
         gestureSnap.isSecondaryPinching
       }
 
-    // 1. Bone connections (shadow pass + crisp luminous stroke)
     var i = 0
     while (i < bonePairs.size) {
       val a = bonePairs[i] * 2
@@ -252,14 +277,14 @@ private fun DrawScope.drawHandSkeletons(
       val end = Offset(xy[b], xy[b + 1])
 
       drawLine(
-        color = ObsidianVoid.copy(alpha = 0.55f),
+        color = ObsidianVoid.copy(alpha = 0.50f),
         start = start,
         end = end,
         strokeWidth = assets.boneShadowStroke.width,
         cap = StrokeCap.Round,
       )
       drawLine(
-        color = handColor.copy(alpha = 0.88f),
+        color = handColor.copy(alpha = 0.82f),
         start = start,
         end = end,
         strokeWidth = assets.boneStroke.width,
@@ -268,20 +293,18 @@ private fun DrawScope.drawHandSkeletons(
       i += 2
     }
 
-    // 2. Dynamic thumb-to-index pinch bridge indicator
     val thumbX = xy[HandLandmarkIndex.THUMB_TIP * 2]
     val thumbY = xy[HandLandmarkIndex.THUMB_TIP * 2 + 1]
     val indexX = xy[HandLandmarkIndex.INDEX_TIP * 2]
     val indexY = xy[HandLandmarkIndex.INDEX_TIP * 2 + 1]
     drawLine(
-      color = if (isPinching) PinchMagenta else handColor.copy(alpha = 0.42f),
+      color = if (isPinching) PinchMagenta else handColor.copy(alpha = 0.38f),
       start = Offset(thumbX, thumbY),
       end = Offset(indexX, indexY),
       strokeWidth = assets.pinchBridgeStroke.width,
       cap = StrokeCap.Round,
     )
 
-    // 3. All 21 landmark joints (fingertips emphasized)
     for (lm in 0 until HAND_LANDMARK_COUNT) {
       val px = xy[lm * 2]
       val py = xy[lm * 2 + 1]
@@ -292,27 +315,17 @@ private fun DrawScope.drawHandSkeletons(
           isPinching && (lm == 4 || lm == 8) -> PinchMagenta
           lm == HandLandmarkIndex.INDEX_TIP -> IceWhite
           isTip -> handColor
-          else -> OpticalBlue.copy(alpha = 0.92f)
+          else -> OpticalBlue.copy(alpha = 0.90f)
         }
 
-      drawCircle(
-        color = ObsidianVoid.copy(alpha = 0.72f),
-        radius = radius + 2.2f,
-        center = Offset(px, py),
-      )
-      drawCircle(
-        color = nodeColor,
-        radius = radius,
-        center = Offset(px, py),
-      )
+      drawCircle(ObsidianVoid.copy(alpha = 0.68f), radius + 2.0f, Offset(px, py))
+      drawCircle(nodeColor, radius, Offset(px, py))
     }
 
-    // 4. Handedness label badge above wrist
     val wristX = xy[HandLandmarkIndex.WRIST * 2]
     val wristY = xy[HandLandmarkIndex.WRIST * 2 + 1] + assets.labelOffsetYPx
-    val labelText = if (isRight) "RIGHT" else "LEFT"
     drawLabelBadge(
-      text = labelText,
+      text = if (isRight) "RIGHT" else "LEFT",
       centerX = wristX,
       centerY = wristY,
       borderColor = handColor,
@@ -343,14 +356,13 @@ private fun DrawScope.drawTwoHandPinchTether(
     strokeWidth = assets.twoHandBeamStroke.width,
     cap = StrokeCap.Round,
   )
-  drawCircle(color = TwoHandViolet, radius = 9f, center = start)
-  drawCircle(color = TwoHandViolet, radius = 9f, center = end)
+  drawCircle(TwoHandViolet, 9f, start)
+  drawCircle(TwoHandViolet, 9f, end)
 
   val midX = (start.x + end.x) * 0.5f
   val midY = (start.y + end.y) * 0.5f - 18f
-  val pxRounded = snap.twoHandDistancePx.toInt()
   drawLabelBadge(
-    text = "2H $pxRounded px",
+    text = "RESIZE ${snap.twoHandDistancePx.toInt()} px",
     centerX = midX,
     centerY = midY,
     borderColor = TwoHandViolet,
@@ -373,12 +385,11 @@ private fun DrawScope.drawSpatialCursor(
   val activePinchColor = if (state == GestureState.DRAG) DragAmber else PinchMagenta
   val primaryColor = lerp(OpticalCyan, activePinchColor, pinchT)
 
-  // Cursor grows smoothly on pinch and adds layered radial optical glow (zero shader allocations)
   val baseRadius = assets.cursorBaseRadiusPx
   val radius = baseRadius + (assets.cursorPinchRadiusPx - baseRadius) * pinchT
   val glowScale = 1f + 0.35f * pinchT
 
-  // Soft outer glow bloom layers
+  // Layered optical glow bloom
   drawCircle(
     color = primaryColor.copy(alpha = (0.10f + 0.12f * pinchT) * alpha),
     radius = radius * 2.15f * glowScale,
@@ -389,15 +400,11 @@ private fun DrawScope.drawSpatialCursor(
     radius = radius * 1.48f * glowScale,
     center = center,
   )
-
-  // Subtle translucent fill inside cursor ring
   drawCircle(
     color = primaryColor.copy(alpha = (0.16f + 0.24f * pinchT) * alpha),
     radius = radius,
     center = center,
   )
-
-  // Outer precision ring
   drawCircle(
     color = primaryColor.copy(alpha = 0.95f * alpha),
     radius = radius,
@@ -405,7 +412,6 @@ private fun DrawScope.drawSpatialCursor(
     style = assets.cursorRingStroke,
   )
 
-  // Crisp concentric inner halo during active pinch/drag
   if (pinchT > 0.08f) {
     drawCircle(
       color = IceWhite.copy(alpha = 0.80f * pinchT * alpha),
@@ -415,10 +421,24 @@ private fun DrawScope.drawSpatialCursor(
     )
   }
 
-  // Luminous pinpoint center reticle
+  // Open-Palm hold progress arc for summoning the floating App Dock
+  val palmProgress = renderState.openPalmHoldProgress
+  if (palmProgress > 0.04f) {
+    val arcR = radius * 1.65f
+    drawArc(
+      color = PalmEmerald.copy(alpha = 0.95f * alpha),
+      startAngle = -90f,
+      sweepAngle = 360f * palmProgress.coerceIn(0f, 1f),
+      useCenter = false,
+      topLeft = Offset(center.x - arcR, center.y - arcR),
+      size = Size(arcR * 2f, arcR * 2f),
+      style = assets.palmArcStroke,
+    )
+  }
+
   drawCircle(
     color = IceWhite.copy(alpha = 0.96f * alpha),
-    radius = (3.4f + 1.8f * pinchT),
+    radius = 3.4f + 1.8f * pinchT,
     center = center,
   )
 }
@@ -456,9 +476,11 @@ private class OverlayDrawAssets(
   val twoHandBeamStroke: Stroke,
   val cursorRingStroke: Stroke,
   val cursorOuterRingStroke: Stroke,
+  val palmArcStroke: Stroke,
   val squareBorderStroke: Stroke,
   val squareBracketStroke: Stroke,
   val squareCornerRadius: CornerRadius,
+  val radarCornerRadius: CornerRadius,
   val jointRadiusPx: Float,
   val tipRadiusPx: Float,
   val cursorBaseRadiusPx: Float,
@@ -468,8 +490,10 @@ private class OverlayDrawAssets(
   val badgePadHPx: Float,
   val badgePadVPx: Float,
   val badgeCornerPx: Float,
+  val radarInsetPx: Float,
+  val radarWidthPx: Float,
+  val radarHeightPx: Float,
   val labelPaint: Paint,
-  val subLabelPaint: Paint,
   val badgeBgPaint: Paint,
   val badgeStrokePaint: Paint,
   val badgeRect: RectF,

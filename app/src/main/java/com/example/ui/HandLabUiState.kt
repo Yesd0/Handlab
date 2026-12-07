@@ -3,6 +3,9 @@ package com.example.ui
 import com.example.gesture.GestureState
 import com.example.gesture.HandPose
 import com.example.gesture.MutableGestureSnapshot
+import com.example.spatial.ProjectedWindowTransform
+import com.example.spatial.SpatialRoom
+import com.example.spatial.SpatialWindowState
 import com.example.tracking.CursorPredictor
 import com.example.tracking.DelegateMode
 import com.example.tracking.ModelStatus
@@ -27,18 +30,31 @@ data class TelemetrySnapshot(
 data class HandLabUiState(
   val config: TrackingConfig = TrackingConfig(),
   val useFrontCamera: Boolean = true,
-  val isDebugPanelOpen: Boolean = false,
+  val isDockOpen: Boolean = false,
+  val rooms: List<SpatialRoom> =
+    listOf(
+      SpatialRoom(id = "room_1", name = "Living Room"),
+      SpatialRoom(id = "room_2", name = "Studio"),
+    ),
+  val activeRoomId: String = "room_1",
+  val windows: List<SpatialWindowState> = emptyList(),
+  val projectedTransforms: Map<String, ProjectedWindowTransform> = emptyMap(),
+  val focusedWindowId: String? = null,
+  val draggingWindowId: String? = null,
+  val hoveredTargetId: String? = null,
+  val cameraYawDeg: Float = 0f,
+  val cameraPitchDeg: Float = 0f,
+  val isOrientationSensorAvailable: Boolean = true,
   val modelStatus: ModelStatus = ModelStatus.LOADING,
   val delegateMode: DelegateMode = DelegateMode.UNAVAILABLE,
   val statusMessage: String? = null,
   val cameraError: String? = null,
   val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
-  val lastEventSummary: String = "Ready — raise hand to begin",
+  val lastEventSummary: String = "Hold Open Palm or Double-Tap for Apps",
 )
 
 /**
- * Pre-allocated mutable state for the pinch-draggable precision test square.
- * Updated directly on the 60-120 Hz render loop with zero allocations.
+ * Pre-allocated mutable state for the optional calibration test square.
  */
 class MutableTestSquareState {
   var centerX: Float = 0f
@@ -123,4 +139,8 @@ class RenderLoopState(
   var gestureSnapshot: MutableGestureSnapshot = MutableGestureSnapshot(),
   var showLandmarks: Boolean = true,
   var filterEnabled: Boolean = true,
+  var showCalibrationBox: Boolean = false,
+  var openPalmHoldProgress: Float = 0f,
+  var offscreenLeftCount: Int = 0,
+  var offscreenRightCount: Int = 0,
 )

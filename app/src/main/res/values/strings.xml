@@ -13,4 +13,12 @@
     <string name="model_missing_body">Place MediaPipe hand_landmarker.task in app/src/main/assets/ and rebuild to activate live hand tracking.</string>
     <string name="test_target_label">PINCH TO DRAG</string>
     <string name="test_target_grabbed">LOCKED</string>
+    <string name="dock_hint_open_palm">Hold Open Palm or Double-Tap for Apps</string>
+    <string name="youtube_title">YouTube</string>
+    <string name="browser_title">Spatial Web</string>
+    <string name="notes_title">Spatial Notes</string>
+    <string name="settings_title">HandLab Settings</string>
+    <string name="close_window_cd">Close floating window</string>
+    <string name="pin_window_cd">Toggle 3D room lock or follow view</string>
+    <string name="recenter_space_cd">Recenter 3D space ahead</string>
 </resources>
