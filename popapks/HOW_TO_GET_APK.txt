@@ -1,0 +1,13 @@
+HandLab APK Location & Download Guide
+
+1. On the build container, the compiled APK is at:
+   - app/build/outputs/apk/debug/app-debug.apk
+   - outputs/app-debug.apk
+   - popapks/HandLab-debug.txt (41 MB binary)
+
+2. Why the 41 MB APK does not show in the AI Studio sidebar:
+   AI Studio's browser file explorer filters out large/binary files (such as 41 MB APKs) from the editor tree.
+
+3. How to download your APK:
+   - Option A (AI Studio): Open the Settings menu (top-right gear icon) -> Generate APK / AAB.
+   - Option B (GitHub Actions): Push this project to GitHub. The workflow at .github/workflows/build_apk.yml will automatically build and attach HandLab-Debug-APK under the Actions tab.
