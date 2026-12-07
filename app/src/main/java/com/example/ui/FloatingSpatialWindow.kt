@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
@@ -34,18 +36,21 @@ import androidx.compose.material.icons.rounded.NoteAlt
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -73,17 +78,21 @@ import com.example.ui.theme.ObsidianContainer
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.OpticalCyan
+import com.example.ui.theme.PalmEmerald
 import com.example.ui.theme.PinchMagenta
 import com.example.ui.theme.SlateSilver
 import com.example.ui.theme.TwoHandViolet
 import java.util.Locale
-import kotlin.math.roundToInt
+
+private const val DESKTOP_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 /**
- * VisionOS-inspired 3D-projected floating glass display window.
- * Supports YouTube WebView, Spatial Web Browser, Notes, and HandLab Settings.
- * Moves smoothly in 3D space via pinch-drag on the bottom VisionOS grab bar (or touch drag),
- * resizes with two-hand pinch, and locks into 3D room coordinates.
+ * Real-world 6DoF 3D floating glass display with:
+ * - True 3D extruded glass thickness slab + specular angle sheen (no flat 2D sticker look)
+ * - Full Desktop Mode for YouTube & Web Browser
+ * - Physical 3D Back-of-Display frosted panel when you walk behind the screen!
+ * - Push farther / pull closer (-Z / +Z) depth pills + VisionOS bottom grab bar
  */
 @Composable
 fun FloatingSpatialWindow(
@@ -92,6 +101,7 @@ fun FloatingSpatialWindow(
   roomName: String,
   glassStyle: GlassStyle,
   glassOpacity: Float,
+  desktopModeEnabled: Boolean,
   isFocused: Boolean,
   isBeingDragged: Boolean,
   hoveredTargetId: String?,
@@ -100,6 +110,7 @@ fun FloatingSpatialWindow(
   onFocus: () -> Unit,
   onClose: () -> Unit,
   onToggleWorldLock: () -> Unit,
+  onAdjustDepthMeters: (Float) -> Unit,
   onTouchDragDelta: (Float, Float) -> Unit,
   onTouchResizeDelta: (Float, Float) -> Unit,
   onUpdateNoteText: (String) -> Unit,
@@ -108,7 +119,7 @@ fun FloatingSpatialWindow(
 ) {
   val density = LocalDensity.current.density
   val safeOpacity = glassOpacity.coerceIn(0.18f, 0.94f)
-  val specularShift = SpatialProjectionMath.specularOffsetFraction(transform.deltaYawDeg)
+  val specularShift = SpatialProjectionMath.specularOffsetFraction(transform.rotationYDeg)
 
   val surfaceBrush =
     remember(glassStyle, safeOpacity, specularShift) {
@@ -117,9 +128,9 @@ fun FloatingSpatialWindow(
           Brush.linearGradient(
             colors =
               listOf(
-                Color(0xFF1F324D).copy(alpha = safeOpacity * 0.78f),
-                Color(0xFF0C1424).copy(alpha = safeOpacity * 0.90f),
-                Color(0xFF15253D).copy(alpha = safeOpacity * 0.80f),
+                Color(0xFF233958).copy(alpha = safeOpacity * 0.78f),
+                Color(0xFF0A1220).copy(alpha = safeOpacity * 0.90f),
+                Color(0xFF172842).copy(alpha = safeOpacity * 0.80f),
               )
           )
         GlassStyle.CRYSTAL_CLEAR ->
@@ -127,7 +138,7 @@ fun FloatingSpatialWindow(
             colors =
               listOf(
                 Color(0xFFE0F7FF).copy(alpha = (safeOpacity * 0.22f).coerceAtMost(0.28f)),
-                Color(0xFF0B1322).copy(alpha = (safeOpacity * 0.46f).coerceAtMost(0.55f)),
+                Color(0xFF0B1322).copy(alpha = (safeOpacity * 0.48f).coerceAtMost(0.56f)),
               )
           )
         GlassStyle.OBSIDIAN ->
@@ -142,31 +153,35 @@ fun FloatingSpatialWindow(
     }
 
   val rimBrush =
-    remember(glassStyle, isFocused, isBeingDragged) {
+    remember(glassStyle, isFocused, isBeingDragged, transform.isViewingBack) {
       val topHighlight =
         when {
+          transform.isViewingBack -> SlateSilver.copy(alpha = 0.7f)
           isBeingDragged -> PinchMagenta.copy(alpha = 0.95f)
-          isFocused -> OpticalCyan.copy(alpha = 0.85f)
-          glassStyle == GlassStyle.CRYSTAL_CLEAR -> Color.White.copy(alpha = 0.65f)
-          else -> Color(0xFFBDE8FF).copy(alpha = 0.45f)
+          isFocused -> OpticalCyan.copy(alpha = 0.90f)
+          glassStyle == GlassStyle.CRYSTAL_CLEAR -> Color.White.copy(alpha = 0.70f)
+          else -> Color(0xFFBDE8FF).copy(alpha = 0.50f)
         }
       val bottomRim =
         when {
           isBeingDragged -> DragAmber.copy(alpha = 0.75f)
-          glassStyle == GlassStyle.CRYSTAL_CLEAR -> OpticalCyan.copy(alpha = 0.28f)
-          else -> Color.White.copy(alpha = 0.14f)
+          else -> Color.White.copy(alpha = 0.16f)
         }
       Brush.verticalGradient(listOf(topHighlight, bottomRim))
     }
 
   val totalWidthDp = window.widthDp.dp
   val totalHeightDp = window.heightDp.dp
-  val grabBarHeightDp = 30.dp
+  val grabBarHeightDp = 32.dp
 
-  // Position window by translating from top-left origin to its projected 3D center
+  // Parallax offset for the 3D extruded glass back-slab (creates genuine 3D physical thickness!)
+  val extrudeX = (-transform.rotationYDeg * 0.24f).coerceIn(-12f, 12f).dp
+  val extrudeY = (transform.rotationXDeg * 0.22f + 4f).coerceIn(-8f, 12f).dp
+
   val translationX = transform.centerX - transform.widthPx * 0.5f
   val translationY = transform.centerY - transform.heightPx * 0.5f
   val visibleAlpha = if (transform.isVisibleInFront) transform.alpha else 0f
+  val frontInteractive = transform.isVisibleInFront && !transform.isViewingBack
 
   Box(
     modifier =
@@ -178,7 +193,7 @@ fun FloatingSpatialWindow(
           this.scaleY = transform.scale
           this.rotationY = transform.rotationYDeg
           this.rotationX = transform.rotationXDeg
-          this.cameraDistance = 18f * density
+          this.cameraDistance = 12f * density
           this.alpha = visibleAlpha
         }
         .width(totalWidthDp)
@@ -188,86 +203,96 @@ fun FloatingSpatialWindow(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      // Main 3D Glass Frame
-      Column(
-        modifier =
-          Modifier.fillMaxWidth()
-            .height(totalHeightDp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(surfaceBrush)
-            .border(
-              width = if (isBeingDragged || isFocused) 1.5.dp else 1.dp,
-              brush = rimBrush,
-              shape = RoundedCornerShape(24.dp),
-            )
-            .clickable(onClick = onFocus)
-      ) {
-        // Specular top glass header bar
-        WindowHeaderBar(
-          window = window,
-          roomName = roomName,
-          hoveredTargetId = hoveredTargetId,
-          touchBridge = touchBridge,
-          isVisible = transform.isVisibleInFront,
-          onToggleWorldLock = onToggleWorldLock,
-          onClose = onClose,
+      // 3D Layered Display Chassis
+      Box(modifier = Modifier.fillMaxWidth().height(totalHeightDp)) {
+        // Layer A: Extruded 3D Glass Thickness & Volumetric Drop Shadow Slab
+        Box(
+          modifier =
+            Modifier.matchParentSize()
+              .offset(x = extrudeX, y = extrudeY)
+              .clip(RoundedCornerShape(24.dp))
+              .background(
+                Brush.linearGradient(
+                  listOf(
+                    ObsidianVoid.copy(alpha = 0.72f),
+                    OpticalCyan.copy(alpha = 0.16f),
+                    ObsidianVoid.copy(alpha = 0.78f),
+                  )
+                )
+              )
+              .border(1.2.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
         )
 
-        // App Body Content
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-          when (window.appType) {
-            SpatialAppType.YOUTUBE,
-            SpatialAppType.BROWSER -> {
-              SpatialWebViewContent(
-                window = window,
-                isVisible = transform.isVisibleInFront,
-                touchBridge = touchBridge,
-                hoveredTargetId = hoveredTargetId,
-                onUrlChanged = onUpdateUrl,
+        // Layer B: Front Interactive Display Surface (kept mounted so YouTube never reloads when walking behind!)
+        Column(
+          modifier =
+            Modifier.matchParentSize()
+              .alpha(if (transform.isViewingBack) 0f else 1f)
+              .clip(RoundedCornerShape(24.dp))
+              .background(surfaceBrush)
+              .border(
+                width = if (isBeingDragged || isFocused) 1.6.dp else 1.dp,
+                brush = rimBrush,
+                shape = RoundedCornerShape(24.dp),
               )
-            }
-            SpatialAppType.NOTES -> {
-              SpatialNotesContent(
-                text = window.noteText,
-                onTextChange = onUpdateNoteText,
-              )
-            }
-            SpatialAppType.SETTINGS -> {
-              SettingsAppContent(
-                windowId = window.id,
-                windowZIndex = window.zIndex,
-                uiState = uiState,
-                touchBridge = touchBridge,
-                hoveredTargetId = hoveredTargetId,
-                onSelectGlassStyle = settingsCallbacks.onSelectGlassStyle,
-                onGlassOpacityChange = settingsCallbacks.onGlassOpacityChange,
-                onToggleSpatial3d = settingsCallbacks.onToggleSpatial3d,
-                onRecenter3dSpace = settingsCallbacks.onRecenter3dSpace,
-                onSelectRoom = settingsCallbacks.onSelectRoom,
-                onAddRoom = settingsCallbacks.onAddRoom,
-                onSwitchCamera = settingsCallbacks.onSwitchCamera,
-                onToggleAntiDip = settingsCallbacks.onToggleAntiDip,
-                onToggleErgonomicZone = settingsCallbacks.onToggleErgonomicZone,
-                onToggleSpatialSound = settingsCallbacks.onToggleSpatialSound,
-                onToggleCalibrationBox = settingsCallbacks.onToggleCalibrationBox,
-                onToggleLandmarks = settingsCallbacks.onToggleLandmarks,
-                onToggleFilter = settingsCallbacks.onToggleFilter,
-                onMinCutoffChange = settingsCallbacks.onMinCutoffChange,
-                onBetaChange = settingsCallbacks.onBetaChange,
-                onPinchStartChange = settingsCallbacks.onPinchStartChange,
-                onPinchReleaseChange = settingsCallbacks.onPinchReleaseChange,
-                onPredictionStrengthChange = settingsCallbacks.onPredictionStrengthChange,
-                onDetectionConfidenceChange = settingsCallbacks.onDetectionConfidenceChange,
-                onTrackingConfidenceChange = settingsCallbacks.onTrackingConfidenceChange,
-                onTrackingFpsCapChange = settingsCallbacks.onTrackingFpsCapChange,
-                onResetDefaults = settingsCallbacks.onResetDefaults,
-              )
+              .clickable(enabled = frontInteractive, onClick = onFocus)
+        ) {
+          WindowHeaderBar(
+            window = window,
+            roomName = roomName,
+            distanceMeters = transform.distanceMeters,
+            hoveredTargetId = hoveredTargetId,
+            touchBridge = touchBridge,
+            isVisible = frontInteractive,
+            onToggleWorldLock = onToggleWorldLock,
+            onClose = onClose,
+          )
+
+          Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (window.appType) {
+              SpatialAppType.YOUTUBE,
+              SpatialAppType.BROWSER -> {
+                SpatialWebViewContent(
+                  window = window,
+                  desktopModeEnabled = desktopModeEnabled,
+                  isVisible = frontInteractive,
+                  touchBridge = touchBridge,
+                  hoveredTargetId = hoveredTargetId,
+                  onUrlChanged = onUpdateUrl,
+                )
+              }
+              SpatialAppType.NOTES -> {
+                SpatialNotesContent(
+                  text = window.noteText,
+                  onTextChange = onUpdateNoteText,
+                )
+              }
+              SpatialAppType.SETTINGS -> {
+                SettingsAppContent(
+                  windowId = window.id,
+                  windowZIndex = window.zIndex,
+                  uiState = uiState,
+                  touchBridge = touchBridge,
+                  hoveredTargetId = hoveredTargetId,
+                  callbacks = settingsCallbacks,
+                )
+              }
             }
           }
         }
+
+        // Layer C: Physical 3D Back-of-Display Chassis (visible when user walks BEHIND the screen!)
+        if (transform.isViewingBack) {
+          SpatialBackDisplayChassis(
+            title = window.title,
+            roomName = roomName,
+            distanceMeters = transform.distanceMeters,
+            modifier = Modifier.matchParentSize(),
+          )
+        }
       }
 
-      // VisionOS Bottom Spatial Grab Bar (Move in 3D space) + Resize Corner Pill
+      // VisionOS Bottom Spatial Control Bar: Close · Push Closer (-) · Grab Bar · Push Further (+) · Resize
       Row(
         modifier = Modifier.fillMaxWidth().height(grabBarHeightDp),
         horizontalArrangement = Arrangement.Center,
@@ -281,13 +306,9 @@ fun FloatingSpatialWindow(
               .clip(CircleShape)
               .background(
                 if (closeHovered) PinchMagenta.copy(alpha = 0.85f)
-                else ObsidianVoid.copy(alpha = 0.52f)
+                else ObsidianVoid.copy(alpha = 0.56f)
               )
-              .border(
-                1.dp,
-                if (closeHovered) IceWhite else Color.White.copy(alpha = 0.35f),
-                CircleShape,
-              )
+              .border(1.dp, if (closeHovered) IceWhite else Color.White.copy(alpha = 0.35f), CircleShape)
               .spatialPinchTarget(
                 id = closePillId,
                 touchBridge = touchBridge,
@@ -306,18 +327,42 @@ fun FloatingSpatialWindow(
           )
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(8.dp))
 
-        // VisionOS translucent spatial move bar (pinch-drag or touch-drag to reposition in 3D room)
+        // Pull Closer (-0.35m)
+        val pullId = "${window.id}:depth_closer"
+        val pullHovered = hoveredTargetId == pullId
+        Box(
+          modifier =
+            Modifier.size(26.dp)
+              .clip(CircleShape)
+              .background(if (pullHovered) PalmEmerald.copy(alpha = 0.6f) else ObsidianVoid.copy(alpha = 0.56f))
+              .border(1.dp, if (pullHovered) IceWhite else PalmEmerald.copy(alpha = 0.6f), CircleShape)
+              .spatialPinchTarget(
+                id = pullId,
+                touchBridge = touchBridge,
+                zIndex = window.zIndex + 3f,
+                enabled = transform.isVisibleInFront,
+                onPinchClick = { onAdjustDepthMeters(-0.35f) },
+              )
+              .clickable { onAdjustDepthMeters(-0.35f) },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(Icons.Rounded.Remove, contentDescription = "Pull screen closer", tint = IceWhite, modifier = Modifier.size(14.dp))
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        // VisionOS translucent spatial move bar (drag in 3D space)
         val barColor =
           when {
             isBeingDragged -> PinchMagenta
-            isFocused -> Color.White.copy(alpha = 0.86f)
+            isFocused -> Color.White.copy(alpha = 0.88f)
             else -> Color.White.copy(alpha = 0.55f)
           }
         Box(
           modifier =
-            Modifier.width(116.dp)
+            Modifier.width(108.dp)
               .height(24.dp)
               .pointerInput(window.id) {
                 detectDragGestures { change, dragAmount ->
@@ -330,22 +375,46 @@ fun FloatingSpatialWindow(
         ) {
           Box(
             modifier =
-              Modifier.width(96.dp)
+              Modifier.width(92.dp)
                 .height(6.dp)
                 .clip(CircleShape)
                 .background(barColor)
           )
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(10.dp))
 
-        // Corner resize pill (touch-drag to resize, or two-hand pinch anywhere!)
+        // Push Farther Back (+0.35m)
+        val pushId = "${window.id}:depth_farther"
+        val pushHovered = hoveredTargetId == pushId
         Box(
           modifier =
             Modifier.size(26.dp)
               .clip(CircleShape)
-              .background(ObsidianVoid.copy(alpha = 0.52f))
-              .border(1.dp, OpticalCyan.copy(alpha = 0.55f), CircleShape)
+              .background(if (pushHovered) OpticalCyan.copy(alpha = 0.6f) else ObsidianVoid.copy(alpha = 0.56f))
+              .border(1.dp, if (pushHovered) IceWhite else OpticalCyan.copy(alpha = 0.6f), CircleShape)
+              .spatialPinchTarget(
+                id = pushId,
+                touchBridge = touchBridge,
+                zIndex = window.zIndex + 3f,
+                enabled = transform.isVisibleInFront,
+                onPinchClick = { onAdjustDepthMeters(0.35f) },
+              )
+              .clickable { onAdjustDepthMeters(0.35f) },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(Icons.Rounded.Add, contentDescription = "Push screen farther", tint = IceWhite, modifier = Modifier.size(14.dp))
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // Corner resize pill (touch-drag or two-hand pinch)
+        Box(
+          modifier =
+            Modifier.size(26.dp)
+              .clip(CircleShape)
+              .background(ObsidianVoid.copy(alpha = 0.56f))
+              .border(1.dp, TwoHandViolet.copy(alpha = 0.65f), CircleShape)
               .pointerInput(window.id) {
                 detectDragGestures { change, dragAmount ->
                   change.consume()
@@ -359,7 +428,7 @@ fun FloatingSpatialWindow(
             modifier =
               Modifier.size(8.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .border(1.5.dp, OpticalCyan, RoundedCornerShape(2.dp))
+                .border(1.5.dp, TwoHandViolet, RoundedCornerShape(2.dp))
           )
         }
       }
@@ -368,9 +437,69 @@ fun FloatingSpatialWindow(
 }
 
 @Composable
+private fun SpatialBackDisplayChassis(
+  title: String,
+  roomName: String,
+  distanceMeters: Float,
+  modifier: Modifier = Modifier,
+) {
+  Box(
+    modifier =
+      modifier
+        .clip(RoundedCornerShape(24.dp))
+        .background(
+          Brush.linearGradient(
+            listOf(
+              Color(0xCC1A2333),
+              Color(0xDD0B101A),
+              Color(0xCC1E293B),
+            )
+          )
+        )
+        .border(
+          1.5.dp,
+          Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.55f), OpticalCyan.copy(alpha = 0.25f))),
+          RoundedCornerShape(24.dp),
+        ),
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.padding(20.dp),
+    ) {
+      // Glowing spatial spine emblem on rear glass chassis
+      Box(
+        modifier =
+          Modifier.width(64.dp)
+            .height(5.dp)
+            .clip(CircleShape)
+            .background(OpticalCyan.copy(alpha = 0.8f))
+      )
+      Text(
+        text = "BACK OF 3D DISPLAY",
+        style = MaterialTheme.typography.labelMedium,
+        color = OpticalCyan,
+      )
+      Text(
+        text = String.format(Locale.US, "%s · %s · %.1fm", title, roomName, distanceMeters),
+        style = MaterialTheme.typography.titleSmall,
+        color = IceWhite,
+      )
+      Text(
+        text = "Anchored in real 3D space · Walk around to view front",
+        style = MaterialTheme.typography.labelSmall,
+        color = SlateSilver,
+      )
+    }
+  }
+}
+
+@Composable
 private fun WindowHeaderBar(
   window: SpatialWindowState,
   roomName: String,
+  distanceMeters: Float,
   hoveredTargetId: String?,
   touchBridge: SpatialTouchBridge,
   isVisible: Boolean,
@@ -395,8 +524,8 @@ private fun WindowHeaderBar(
   Row(
     modifier =
       Modifier.fillMaxWidth()
-        .background(Color.White.copy(alpha = 0.06f))
-        .padding(horizontal = 12.dp, vertical = 8.dp),
+        .background(Color.White.copy(alpha = 0.07f))
+        .padding(horizontal = 12.dp, vertical = 7.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
@@ -404,28 +533,18 @@ private fun WindowHeaderBar(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Icon(
-        imageVector = appIcon,
-        contentDescription = null,
-        tint = iconTint,
-        modifier = Modifier.size(18.dp),
-      )
-      Text(
-        text = window.title,
-        style = MaterialTheme.typography.titleSmall,
-        color = IceWhite,
-        maxLines = 1,
-      )
+      Icon(appIcon, contentDescription = null, tint = iconTint, modifier = Modifier.size(17.dp))
+      Text(window.title, style = MaterialTheme.typography.titleSmall, color = IceWhite, maxLines = 1)
       Box(
         modifier =
           Modifier.clip(RoundedCornerShape(8.dp))
-            .background(ObsidianVoid.copy(alpha = 0.45f))
+            .background(ObsidianVoid.copy(alpha = 0.48f))
             .padding(horizontal = 6.dp, vertical = 2.dp)
       ) {
         Text(
           text =
             if (window.isWorldLocked) {
-              String.format(Locale.US, "%s · %d°", roomName, window.anchorYawDeg.roundToInt())
+              String.format(Locale.US, "%s · %.1fm", roomName, distanceMeters)
             } else {
               "FOLLOW"
             },
@@ -440,7 +559,7 @@ private fun WindowHeaderBar(
       val pinHovered = hoveredTargetId == pinId
       Box(
         modifier =
-          Modifier.size(28.dp)
+          Modifier.size(26.dp)
             .clip(CircleShape)
             .background(
               when {
@@ -463,7 +582,7 @@ private fun WindowHeaderBar(
           imageVector = Icons.Rounded.PushPin,
           contentDescription = stringResource(R.string.pin_window_cd),
           tint = if (window.isWorldLocked) OpticalCyan else SlateSilver,
-          modifier = Modifier.size(14.dp),
+          modifier = Modifier.size(13.dp),
         )
       }
 
@@ -471,12 +590,9 @@ private fun WindowHeaderBar(
       val closeHovered = hoveredTargetId == closeId
       Box(
         modifier =
-          Modifier.size(28.dp)
+          Modifier.size(26.dp)
             .clip(CircleShape)
-            .background(
-              if (closeHovered) PinchMagenta.copy(alpha = 0.7f)
-              else ObsidianContainer.copy(alpha = 0.55f)
-            )
+            .background(if (closeHovered) PinchMagenta.copy(alpha = 0.7f) else ObsidianContainer.copy(alpha = 0.55f))
             .spatialPinchTarget(
               id = closeId,
               touchBridge = touchBridge,
@@ -491,7 +607,7 @@ private fun WindowHeaderBar(
           imageVector = Icons.Rounded.Close,
           contentDescription = stringResource(R.string.close_window_cd),
           tint = IceWhite,
-          modifier = Modifier.size(14.dp),
+          modifier = Modifier.size(13.dp),
         )
       }
     }
@@ -502,6 +618,7 @@ private fun WindowHeaderBar(
 @Composable
 private fun SpatialWebViewContent(
   window: SpatialWindowState,
+  desktopModeEnabled: Boolean,
   isVisible: Boolean,
   touchBridge: SpatialTouchBridge,
   hoveredTargetId: String?,
@@ -510,11 +627,25 @@ private fun SpatialWebViewContent(
   var webViewRef by remember(window.id) { mutableStateOf<WebView?>(null) }
   val homeUrl =
     if (window.appType == SpatialAppType.YOUTUBE) {
-      "https://m.youtube.com"
+      if (desktopModeEnabled) "https://www.youtube.com/?app=desktop" else "https://m.youtube.com"
     } else {
       "https://www.google.com"
     }
   val initialUrl = window.url.ifBlank { homeUrl }
+
+  // Dynamically apply Desktop Mode User-Agent & zoom density whenever toggled in Settings
+  LaunchedEffect(webViewRef, desktopModeEnabled) {
+    val wv = webViewRef ?: return@LaunchedEffect
+    if (desktopModeEnabled) {
+      wv.settings.userAgentString = DESKTOP_USER_AGENT
+      wv.settings.useWideViewPort = true
+      wv.settings.loadWithOverviewMode = true
+      wv.setInitialScale(62)
+    } else {
+      wv.settings.userAgentString = null
+      wv.setInitialScale(0)
+    }
+  }
 
   DisposableEffect(window.id) {
     onDispose {
@@ -528,12 +659,11 @@ private fun SpatialWebViewContent(
   }
 
   Column(modifier = Modifier.fillMaxSize()) {
-    // Compact hand-pinchable browser toolbar (Back, Home, Reload + presets for Browser)
     Row(
       modifier =
         Modifier.fillMaxWidth()
-          .background(ObsidianVoid.copy(alpha = 0.40f))
-          .padding(horizontal = 10.dp, vertical = 5.dp),
+          .background(ObsidianVoid.copy(alpha = 0.44f))
+          .padding(horizontal = 10.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -577,21 +707,21 @@ private fun SpatialWebViewContent(
           touchBridge = touchBridge,
           zIndex = window.zIndex + 2f,
           enabled = isVisible,
-          onClick = { webViewRef?.loadUrl("https://en.m.wikipedia.org") },
+          onClick = { webViewRef?.loadUrl("https://en.wikipedia.org") },
         )
         val ytId = "${window.id}:web_yt"
         QuickLinkPill(
           id = ytId,
-          label = "YT",
+          label = "YouTube",
           hovered = hoveredTargetId == ytId,
           touchBridge = touchBridge,
           zIndex = window.zIndex + 2f,
           enabled = isVisible,
-          onClick = { webViewRef?.loadUrl("https://m.youtube.com") },
+          onClick = { webViewRef?.loadUrl("https://www.youtube.com/?app=desktop") },
         )
       } else {
         Text(
-          text = "Pinch to click · Drag to scroll",
+          text = if (desktopModeEnabled) "DESKTOP · Pinch=Click · 2x Pinch=Scroll" else "Pinch=Click · 2x Pinch=Scroll",
           style = MaterialTheme.typography.labelSmall,
           color = SlateSilver,
           maxLines = 1,
@@ -599,7 +729,6 @@ private fun SpatialWebViewContent(
       }
     }
 
-    // Live hardware-accelerated WebView receiving synthetic hand MotionEvents
     AndroidView(
       factory = { context ->
         WebView(context).apply {
@@ -616,6 +745,10 @@ private fun SpatialWebViewContent(
           settings.useWideViewPort = true
           settings.builtInZoomControls = false
           settings.cacheMode = WebSettings.LOAD_DEFAULT
+          if (desktopModeEnabled) {
+            settings.userAgentString = DESKTOP_USER_AGENT
+            setInitialScale(62)
+          }
           webChromeClient = WebChromeClient()
           webViewClient =
             object : WebViewClient() {
@@ -658,7 +791,7 @@ private fun MiniWebButton(
 ) {
   Box(
     modifier =
-      Modifier.size(28.dp)
+      Modifier.size(26.dp)
         .clip(CircleShape)
         .background(if (hovered) OpticalCyan.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.08f))
         .spatialPinchTarget(
@@ -671,12 +804,7 @@ private fun MiniWebButton(
         .clickable(onClick = onClick),
     contentAlignment = Alignment.Center,
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = if (hovered) OpticalCyan else IceWhite,
-      modifier = Modifier.size(15.dp),
-    )
+    Icon(icon, contentDescription = null, tint = if (hovered) OpticalCyan else IceWhite, modifier = Modifier.size(14.dp))
   }
 }
 
@@ -723,7 +851,7 @@ private fun SpatialNotesContent(
       decorationBox = { inner ->
         if (text.isEmpty()) {
           Text(
-            text = "Pin this glass note in any room or corner of your 3D space...",
+            text = "Pin this 3D glass note anywhere in your room...",
             style = MaterialTheme.typography.bodyMedium,
             color = SlateSilver.copy(alpha = 0.7f),
           )
@@ -735,13 +863,16 @@ private fun SpatialNotesContent(
 }
 
 data class SettingsAppCallbacks(
+  val onToggleDesktopMode: () -> Unit,
   val onSelectGlassStyle: (GlassStyle) -> Unit,
   val onGlassOpacityChange: (Float) -> Unit,
   val onToggleSpatial3d: () -> Unit,
   val onRecenter3dSpace: () -> Unit,
+  val onWalkNudge: (Float) -> Unit,
   val onSelectRoom: (String) -> Unit,
   val onAddRoom: () -> Unit,
   val onSwitchCamera: () -> Unit,
+  val onToggleAiHandAssist: () -> Unit,
   val onToggleAntiDip: () -> Unit,
   val onToggleErgonomicZone: () -> Unit,
   val onToggleSpatialSound: () -> Unit,

@@ -1,5 +1,7 @@
 package com.example.gesture
 
+import com.example.ai.AiHandClass
+import com.example.ai.TinyHandGestureNet
 import com.example.tracking.HandLandmarkIndex
 import com.example.tracking.MAX_HANDS
 import com.example.tracking.MutableHandData
@@ -13,16 +15,15 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Hand gesture detector & finite state machine:
+ * AI-enhanced Hand Gesture Detector & Finite State Machine:
  *   IDLE -> HOVER -> PINCH -> DRAG -> RELEASE
+ *   and DOUBLE-PINCH -> SCROLL_DRAG -> RELEASE
  *
- * Features:
- * - Scale-invariant pinch ratio = dist(thumb_tip 4, index_tip 8) / dist(wrist 0, middle_mcp 9),
- *   aspect-corrected by image width & height so it behaves identically at any distance or angle.
- * - Separate start-pinch and release-pinch hysteresis thresholds + short temporal debounce.
- * - Open palm, fist, and simultaneous two-hand pinch distance detection.
- * - Exposes [events] as a non-blocking Kotlin [SharedFlow] while mutating [snapshot] with zero
- *   allocations on steady-state frames.
+ * - Runs [TinyHandGestureNet] (on-device 18->24->5 MLP) per hand to boost open-palm stability
+ *   and reject false pinches during fists or angled hands.
+ * - Single Pinch = crisp click (or window bar grab).
+ * - Double Pinch (two pinches within 480ms, hold 2nd) = smooth Scroll Mode (`SCROLL_DRAG`).
+ * - Simultaneous two-hand pinch = 3D window resize.
  */
 class GestureDetectorEngine {
   private val _events =
@@ -35,6 +36,9 @@ class GestureDetectorEngine {
 
   val snapshot = MutableGestureSnapshot()
 
+  // Pre-allocated tiny on-device neural network per hand (zero allocations per frame)
+  private val aiNets = Array(MAX_HANDS) { TinyHandGestureNet() }
+
   // Per-hand pinch hysteresis + debounce state
   private val handPinching = BooleanArray(MAX_HANDS)
   private val handPinchCandidateSinceMs = LongArray(MAX_HANDS) { -1L }
@@ -43,7 +47,7 @@ class GestureDetectorEngine {
   private val handPoses = Array(MAX_HANDS) { HandPose.NONE }
   private val lastEmittedPose = Array(MAX_HANDS) { HandPose.NONE }
 
-  // Primary state machine tracking
+  // Primary state machine & Double-Pinch Scroll tracking
   private var currentState = GestureState.IDLE
   private var pinchAnchorX = 0f
   private var pinchAnchorY = 0f
@@ -51,11 +55,13 @@ class GestureDetectorEngine {
   private var lastDragY = 0f
   private var releaseStateUntilMs = 0L
   private var lastHandPresentMs = 0L
+  private var lastSinglePinchReleaseMs = -10_000L
   private var wasTwoHandPinching = false
 
   fun reset() {
     snapshot.reset()
     for (i in 0 until MAX_HANDS) {
+      aiNets[i].reset()
       handPinching[i] = false
       handPinchCandidateSinceMs[i] = -1L
       handReleaseCandidateSinceMs[i] = -1L
@@ -70,13 +76,10 @@ class GestureDetectorEngine {
     lastDragY = 0f
     releaseStateUntilMs = 0L
     lastHandPresentMs = 0L
+    lastSinglePinchReleaseMs = -10_000L
     wasTwoHandPinching = false
   }
 
-  /**
-   * Evaluates gestures for the latest tracked frame and current cursor pixel coordinates.
-   * Safe to invoke at tracking rate or display refresh rate.
-   */
   fun process(
     frame: MutableTrackingFrame,
     cursorScreenX: Float,
@@ -84,19 +87,20 @@ class GestureDetectorEngine {
     pinchStartThreshold: Float,
     pinchReleaseThreshold: Float,
     nowMs: Long,
+    aiHandAssistEnabled: Boolean = true,
   ): MutableGestureSnapshot {
     val safeStart = pinchStartThreshold.coerceIn(0.10f, 0.85f)
     val safeRelease = max(pinchReleaseThreshold, safeStart + 0.04f).coerceAtMost(0.95f)
     val imgW = max(1, frame.imageWidth).toFloat()
     val imgH = max(1, frame.imageHeight).toFloat()
 
-    // 1. Evaluate each hand slot independently
+    // 1. Evaluate each hand slot with geometric metrics + TinyHandGestureNet AI fusion
     for (slot in 0 until MAX_HANDS) {
       val hand = frame.hands[slot]
       if (!hand.present) {
         handPinchRatios[slot] = 1f
-        // Hold pinch briefly during micro-dropout on primary hand, otherwise clear
         if (nowMs - lastHandPresentMs > DROPOUT_GRACE_MS || slot != frame.primaryHandSlot) {
+          aiNets[slot].reset()
           handPinching[slot] = false
           handPinchCandidateSinceMs[slot] = -1L
           handReleaseCandidateSinceMs[slot] = -1L
@@ -108,11 +112,22 @@ class GestureDetectorEngine {
       val ratio = computeNormalizedPinchRatio(hand.activeNormalized, imgW, imgH)
       handPinchRatios[slot] = ratio
 
-      // Hysteresis + short debounce
+      // Run tiny on-device neural network (<0.08 ms)
+      val aiClass = aiNets[slot].predict(hand.activeNormalized, imgW, imgH)
+      val aiConf = aiNets[slot].confidence
+      val aiFistProb = aiNets[slot].probabilityOf(AiHandClass.FIST)
+      val aiPinchProb = aiNets[slot].probabilityOf(AiHandClass.PINCH)
+      val aiPalmProb = aiNets[slot].probabilityOf(AiHandClass.OPEN_PALM)
+
+      // AI-assisted fist rejection: avoid accidental pinches when making a fist
+      val suppressFalsePinch =
+        aiHandAssistEnabled && aiFistProb > 0.68f && aiPinchProb < 0.28f && ratio > safeStart * 0.72f
+      val effectiveRatio = if (suppressFalsePinch) safeRelease + 0.15f else ratio
+
       val isPinchingNow =
         updatePinchHysteresis(
           slot = slot,
-          ratio = ratio,
+          ratio = effectiveRatio,
           startThreshold = safeStart,
           releaseThreshold = safeRelease,
           nowMs = nowMs,
@@ -122,7 +137,18 @@ class GestureDetectorEngine {
         if (isPinchingNow) {
           HandPose.PINCH
         } else {
-          classifyNonPinchPose(hand.activeNormalized, imgW, imgH)
+          val geoPose = classifyNonPinchPose(hand.activeNormalized, imgW, imgH)
+          if (aiHandAssistEnabled) {
+            when {
+              geoPose == HandPose.OPEN_PALM || (aiClass == AiHandClass.OPEN_PALM && aiPalmProb >= 0.56f) ->
+                HandPose.OPEN_PALM
+              geoPose == HandPose.FIST || (aiClass == AiHandClass.FIST && aiConf >= 0.62f) ->
+                HandPose.FIST
+              else -> geoPose
+            }
+          } else {
+            geoPose
+          }
         }
       handPoses[slot] = pose
 
@@ -134,7 +160,7 @@ class GestureDetectorEngine {
       }
     }
 
-    // 2. Determine primary and secondary hand slots
+    // 2. Primary & secondary hand snapshots
     val primarySlot = frame.primaryHandSlot
     val hasPrimary = primarySlot in 0 until MAX_HANDS && frame.hands[primarySlot].present
 
@@ -144,6 +170,8 @@ class GestureDetectorEngine {
       val primaryPinching = handPinching[primarySlot]
       snapshot.pinchRatio = handPinchRatios[primarySlot]
       snapshot.primaryPose = handPoses[primarySlot]
+      snapshot.aiHandClass = aiNets[primarySlot].predictedClass
+      snapshot.aiConfidence = aiNets[primarySlot].confidence
       snapshot.primaryHandConfidence = primaryHand.confidence
       snapshot.isPrimaryPinching = primaryPinching
 
@@ -158,24 +186,25 @@ class GestureDetectorEngine {
         snapshot.isSecondaryPinching = false
       }
 
-      // 3. Advance primary finite state machine: IDLE -> HOVER -> PINCH -> DRAG -> RELEASE
+      // 3. Advance primary finite state machine (including Double-Pinch Scroll!)
       when (currentState) {
         GestureState.IDLE -> {
           currentState =
             if (primaryPinching) {
-              enterPinch(cursorScreenX, cursorScreenY, snapshot.pinchRatio, nowMs)
+              enterPinchOrDoubleScroll(cursorScreenX, cursorScreenY, snapshot.pinchRatio, nowMs)
             } else {
               GestureState.HOVER
             }
         }
         GestureState.HOVER -> {
           if (primaryPinching) {
-            currentState = enterPinch(cursorScreenX, cursorScreenY, snapshot.pinchRatio, nowMs)
+            currentState = enterPinchOrDoubleScroll(cursorScreenX, cursorScreenY, snapshot.pinchRatio, nowMs)
           }
         }
         GestureState.PINCH -> {
           if (!primaryPinching) {
-            currentState = enterRelease(cursorScreenX, cursorScreenY, wasDragging = false, nowMs)
+            lastSinglePinchReleaseMs = nowMs
+            currentState = enterRelease(cursorScreenX, cursorScreenY, wasDragging = false, nowMs = nowMs)
           } else {
             val disp = hypot(cursorScreenX - pinchAnchorX, cursorScreenY - pinchAnchorY)
             if (disp >= DRAG_START_DISTANCE_PX) {
@@ -190,7 +219,8 @@ class GestureDetectorEngine {
         }
         GestureState.DRAG -> {
           if (!primaryPinching) {
-            currentState = enterRelease(cursorScreenX, cursorScreenY, wasDragging = true, nowMs)
+            lastSinglePinchReleaseMs = -10_000L
+            currentState = enterRelease(cursorScreenX, cursorScreenY, wasDragging = true, nowMs = nowMs)
           } else {
             val dx = cursorScreenX - lastDragX
             val dy = cursorScreenY - lastDragY
@@ -201,19 +231,40 @@ class GestureDetectorEngine {
             }
           }
         }
+        GestureState.SCROLL_DRAG -> {
+          if (!primaryPinching) {
+            lastSinglePinchReleaseMs = -10_000L
+            releaseStateUntilMs = nowMs + RELEASE_HOLD_MS
+            _events.tryEmit(GestureEvent.DoublePinchScrollEnded(cursorScreenX, cursorScreenY, nowMs))
+            currentState = GestureState.RELEASE
+          } else {
+            val dx = cursorScreenX - lastDragX
+            val dy = cursorScreenY - lastDragY
+            if (dx != 0f || dy != 0f) {
+              lastDragX = cursorScreenX
+              lastDragY = cursorScreenY
+              _events.tryEmit(
+                GestureEvent.DoublePinchScrollMoved(cursorScreenX, cursorScreenY, dx, dy, nowMs)
+              )
+            }
+          }
+        }
         GestureState.RELEASE -> {
           if (primaryPinching) {
-            currentState = enterPinch(cursorScreenX, cursorScreenY, snapshot.pinchRatio, nowMs)
+            currentState = enterPinchOrDoubleScroll(cursorScreenX, cursorScreenY, snapshot.pinchRatio, nowMs)
           } else if (nowMs >= releaseStateUntilMs) {
             currentState = GestureState.HOVER
           }
         }
       }
     } else {
-      // No hand detected in this frame: honor short dropout hold before transitioning to IDLE
       val sinceLastHand = nowMs - lastHandPresentMs
       if (sinceLastHand > DROPOUT_GRACE_MS) {
-        if (currentState == GestureState.PINCH || currentState == GestureState.DRAG) {
+        if (currentState == GestureState.SCROLL_DRAG) {
+          releaseStateUntilMs = nowMs + RELEASE_HOLD_MS
+          _events.tryEmit(GestureEvent.DoublePinchScrollEnded(cursorScreenX, cursorScreenY, nowMs))
+          currentState = GestureState.RELEASE
+        } else if (currentState == GestureState.PINCH || currentState == GestureState.DRAG) {
           val wasDragging = currentState == GestureState.DRAG
           currentState = enterRelease(cursorScreenX, cursorScreenY, wasDragging, nowMs)
         } else if (currentState == GestureState.RELEASE && nowMs >= releaseStateUntilMs) {
@@ -223,6 +274,8 @@ class GestureDetectorEngine {
         }
         snapshot.primaryPose = HandPose.NONE
         snapshot.secondaryPose = HandPose.NONE
+        snapshot.aiHandClass = AiHandClass.NEUTRAL
+        snapshot.aiConfidence = 0f
         snapshot.pinchRatio = 1f
         snapshot.secondaryPinchRatio = 1f
         snapshot.primaryHandConfidence = 0f
@@ -231,7 +284,9 @@ class GestureDetectorEngine {
       }
     }
 
-    // 4. Two-hand pinch detection & inter-hand distance
+    snapshot.isDoublePinchScrolling = currentState == GestureState.SCROLL_DRAG
+
+    // 4. Two-hand pinch detection & distance
     val hand0 = frame.hands[0]
     val hand1 = frame.hands[1]
     val bothPinching = hand0.present && hand1.present && handPinching[0] && handPinching[1]
@@ -290,13 +345,27 @@ class GestureDetectorEngine {
     return snapshot
   }
 
-  private fun enterPinch(x: Float, y: Float, ratio: Float, nowMs: Long): GestureState {
+  private fun enterPinchOrDoubleScroll(
+    x: Float,
+    y: Float,
+    ratio: Float,
+    nowMs: Long,
+  ): GestureState {
     pinchAnchorX = x
     pinchAnchorY = y
     lastDragX = x
     lastDragY = y
-    _events.tryEmit(GestureEvent.PinchStarted(x, y, ratio, nowMs))
-    return GestureState.PINCH
+
+    val sincePrevRelease = nowMs - lastSinglePinchReleaseMs
+    return if (sincePrevRelease in 1L..DOUBLE_PINCH_WINDOW_MS) {
+      // Second pinch within 480ms -> Enter Double-Pinch Scroll Mode!
+      lastSinglePinchReleaseMs = -10_000L
+      _events.tryEmit(GestureEvent.DoublePinchScrollStarted(x, y, nowMs))
+      GestureState.SCROLL_DRAG
+    } else {
+      _events.tryEmit(GestureEvent.PinchStarted(x, y, ratio, nowMs))
+      GestureState.PINCH
+    }
   }
 
   private fun enterRelease(x: Float, y: Float, wasDragging: Boolean, nowMs: Long): GestureState {
@@ -343,11 +412,6 @@ class GestureDetectorEngine {
     return handPinching[slot]
   }
 
-  /**
-   * Computes palm-size-normalized pinch ratio:
-   *   distance(thumb tip 4, index tip 8) / distance(wrist 0, middle MCP 9)
-   * using aspect-corrected 3D coordinates so distance and camera aspect ratio cancel out.
-   */
   internal fun computeNormalizedPinchRatio(
     coords: FloatArray,
     imageWidth: Float,
@@ -373,9 +437,6 @@ class GestureDetectorEngine {
     return (pinchDist / palmSize).coerceIn(0f, 3f)
   }
 
-  /**
-   * Classifies open palm vs fist vs neutral pose from finger extension ratios relative to wrist/palm.
-   */
   internal fun classifyNonPinchPose(
     coords: FloatArray,
     imageWidth: Float,
@@ -392,50 +453,16 @@ class GestureDetectorEngine {
     if (palmSize < 1e-4f) return HandPose.NEUTRAL
 
     val indexExt =
-      isFingerExtended(
-        coords,
-        HandLandmarkIndex.INDEX_PIP,
-        HandLandmarkIndex.INDEX_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerExtended(coords, HandLandmarkIndex.INDEX_PIP, HandLandmarkIndex.INDEX_TIP, palmSize, imageWidth, imageHeight)
     val middleExt =
-      isFingerExtended(
-        coords,
-        HandLandmarkIndex.MIDDLE_PIP,
-        HandLandmarkIndex.MIDDLE_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerExtended(coords, HandLandmarkIndex.MIDDLE_PIP, HandLandmarkIndex.MIDDLE_TIP, palmSize, imageWidth, imageHeight)
     val ringExt =
-      isFingerExtended(
-        coords,
-        HandLandmarkIndex.RING_PIP,
-        HandLandmarkIndex.RING_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerExtended(coords, HandLandmarkIndex.RING_PIP, HandLandmarkIndex.RING_TIP, palmSize, imageWidth, imageHeight)
     val pinkyExt =
-      isFingerExtended(
-        coords,
-        HandLandmarkIndex.PINKY_PIP,
-        HandLandmarkIndex.PINKY_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerExtended(coords, HandLandmarkIndex.PINKY_PIP, HandLandmarkIndex.PINKY_TIP, palmSize, imageWidth, imageHeight)
 
     val thumbToPinkyMcp =
-      distance3D(
-        coords,
-        HandLandmarkIndex.THUMB_TIP,
-        HandLandmarkIndex.PINKY_MCP,
-        imageWidth,
-        imageHeight,
-      )
+      distance3D(coords, HandLandmarkIndex.THUMB_TIP, HandLandmarkIndex.PINKY_MCP, imageWidth, imageHeight)
     val thumbExtended = thumbToPinkyMcp > palmSize * 0.92f
 
     if (indexExt && middleExt && ringExt && pinkyExt && thumbExtended) {
@@ -443,41 +470,13 @@ class GestureDetectorEngine {
     }
 
     val indexCurled =
-      isFingerCurled(
-        coords,
-        HandLandmarkIndex.INDEX_PIP,
-        HandLandmarkIndex.INDEX_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerCurled(coords, HandLandmarkIndex.INDEX_PIP, HandLandmarkIndex.INDEX_TIP, palmSize, imageWidth, imageHeight)
     val middleCurled =
-      isFingerCurled(
-        coords,
-        HandLandmarkIndex.MIDDLE_PIP,
-        HandLandmarkIndex.MIDDLE_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerCurled(coords, HandLandmarkIndex.MIDDLE_PIP, HandLandmarkIndex.MIDDLE_TIP, palmSize, imageWidth, imageHeight)
     val ringCurled =
-      isFingerCurled(
-        coords,
-        HandLandmarkIndex.RING_PIP,
-        HandLandmarkIndex.RING_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerCurled(coords, HandLandmarkIndex.RING_PIP, HandLandmarkIndex.RING_TIP, palmSize, imageWidth, imageHeight)
     val pinkyCurled =
-      isFingerCurled(
-        coords,
-        HandLandmarkIndex.PINKY_PIP,
-        HandLandmarkIndex.PINKY_TIP,
-        palmSize,
-        imageWidth,
-        imageHeight,
-      )
+      isFingerCurled(coords, HandLandmarkIndex.PINKY_PIP, HandLandmarkIndex.PINKY_TIP, palmSize, imageWidth, imageHeight)
 
     if (indexCurled && middleCurled && ringCurled && pinkyCurled) {
       return HandPose.FIST
@@ -537,5 +536,6 @@ class GestureDetectorEngine {
     const val RELEASE_HOLD_MS = 85L
     const val DROPOUT_GRACE_MS = 160L
     const val DRAG_START_DISTANCE_PX = 14f
+    const val DOUBLE_PINCH_WINDOW_MS = 480L
   }
 }

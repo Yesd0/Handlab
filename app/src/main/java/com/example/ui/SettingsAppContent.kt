@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -60,8 +62,6 @@ import kotlin.math.roundToInt
 
 /**
  * Full HandLab Settings & Calibration App hosted inside a movable 3D floating glass window.
- * Every control (glass look, 3D rooms, camera switch, pro touch, FPS/latency, and sliders)
- * lives here so the passthrough camera view stays 100% button-free.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,28 +71,7 @@ fun SettingsAppContent(
   uiState: HandLabUiState,
   touchBridge: SpatialTouchBridge,
   hoveredTargetId: String?,
-  onSelectGlassStyle: (GlassStyle) -> Unit,
-  onGlassOpacityChange: (Float) -> Unit,
-  onToggleSpatial3d: () -> Unit,
-  onRecenter3dSpace: () -> Unit,
-  onSelectRoom: (String) -> Unit,
-  onAddRoom: () -> Unit,
-  onSwitchCamera: () -> Unit,
-  onToggleAntiDip: () -> Unit,
-  onToggleErgonomicZone: () -> Unit,
-  onToggleSpatialSound: () -> Unit,
-  onToggleCalibrationBox: () -> Unit,
-  onToggleLandmarks: () -> Unit,
-  onToggleFilter: () -> Unit,
-  onMinCutoffChange: (Float) -> Unit,
-  onBetaChange: (Float) -> Unit,
-  onPinchStartChange: (Float) -> Unit,
-  onPinchReleaseChange: (Float) -> Unit,
-  onPredictionStrengthChange: (Float) -> Unit,
-  onDetectionConfidenceChange: (Float) -> Unit,
-  onTrackingConfidenceChange: (Float) -> Unit,
-  onTrackingFpsCapChange: (Int) -> Unit,
-  onResetDefaults: () -> Unit,
+  callbacks: SettingsAppCallbacks,
 ) {
   val config = uiState.config
   val telemetry = uiState.telemetry
@@ -106,12 +85,23 @@ fun SettingsAppContent(
         .testTag("settings_app_content"),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Section 1: Glass Display & Passthrough
-    SettingsSectionHeader("GLASS DISPLAY")
+    // Section 1: Desktop Mode & Glass Display
+    SettingsSectionHeader("DESKTOP & GLASS DISPLAY")
     FlowRow(
       horizontalArrangement = Arrangement.spacedBy(6.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+      val desktopId = "$windowId:desktop_mode"
+      SpatialPillToggle(
+        id = desktopId,
+        label = if (config.desktopModeEnabled) "Desktop Mode ON" else "Mobile Web",
+        selected = config.desktopModeEnabled,
+        hovered = hoveredTargetId == desktopId,
+        accent = PalmEmerald,
+        touchBridge = touchBridge,
+        zIndex = targetZ,
+        onClick = callbacks.onToggleDesktopMode,
+      )
       GlassStyle.entries.forEach { style ->
         val id = "$windowId:glass:${style.name}"
         SpatialPillToggle(
@@ -122,7 +112,7 @@ fun SettingsAppContent(
           accent = OpticalCyan,
           touchBridge = touchBridge,
           zIndex = targetZ,
-          onClick = { onSelectGlassStyle(style) },
+          onClick = { callbacks.onSelectGlassStyle(style) },
         )
       }
     }
@@ -132,15 +122,15 @@ fun SettingsAppContent(
       valueText = "${(config.glassOpacity * 100f).roundToInt()}%",
       value = config.glassOpacity,
       range = 0.18f..0.92f,
-      onValueChange = onGlassOpacityChange,
+      onValueChange = callbacks.onGlassOpacityChange,
       accent = OpticalCyan,
       testTag = "slider_glass_opacity",
     )
 
     HorizontalDivider(color = GlassBorder.copy(alpha = 0.35f))
 
-    // Section 2: 3D Rooms & Camera
-    SettingsSectionHeader("3D SPACE & ROOMS")
+    // Section 2: 6DoF World-Fixed 3D Rooms & Camera
+    SettingsSectionHeader("6DoF WORLD-FIXED 3D SPACE & ROOMS")
     FlowRow(
       horizontalArrangement = Arrangement.spacedBy(6.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -156,7 +146,7 @@ fun SettingsAppContent(
           accent = TwoHandViolet,
           touchBridge = touchBridge,
           zIndex = targetZ,
-          onClick = { onSelectRoom(room.id) },
+          onClick = { callbacks.onSelectRoom(room.id) },
         )
       }
       val addRoomId = "$windowId:add_room"
@@ -168,7 +158,7 @@ fun SettingsAppContent(
         accent = PalmEmerald,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onAddRoom,
+        onClick = callbacks.onAddRoom,
       )
     }
 
@@ -179,25 +169,49 @@ fun SettingsAppContent(
       val mode3dId = "$windowId:toggle_3d"
       SpatialPillToggle(
         id = mode3dId,
-        label = if (config.spatial3dEnabled) "3D Room Lock ON" else "3D Room Lock OFF",
+        label = if (config.spatial3dEnabled) "6DoF World Lock ON" else "World Lock OFF",
         selected = config.spatial3dEnabled,
         hovered = hoveredTargetId == mode3dId,
         accent = OpticalCyan,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onToggleSpatial3d,
+        onClick = callbacks.onToggleSpatial3d,
       )
 
       val recenterId = "$windowId:recenter_3d"
       SpatialActionChip(
         id = recenterId,
-        label = "Recenter 3D",
+        label = "Recenter 6DoF",
         icon = Icons.Rounded.CenterFocusStrong,
         hovered = hoveredTargetId == recenterId,
         accent = OpticalCyan,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onRecenter3dSpace,
+        onClick = callbacks.onRecenter3dSpace,
+      )
+
+      val stepFwdId = "$windowId:step_fwd"
+      SpatialActionChip(
+        id = stepFwdId,
+        label = "Walk +0.6m",
+        icon = Icons.Rounded.ArrowUpward,
+        hovered = hoveredTargetId == stepFwdId,
+        accent = PalmEmerald,
+        touchBridge = touchBridge,
+        zIndex = targetZ,
+        onClick = { callbacks.onWalkNudge(0.6f) },
+      )
+
+      val stepBackId = "$windowId:step_back"
+      SpatialActionChip(
+        id = stepBackId,
+        label = "Walk -0.6m",
+        icon = Icons.Rounded.ArrowDownward,
+        hovered = hoveredTargetId == stepBackId,
+        accent = DragAmber,
+        touchBridge = touchBridge,
+        zIndex = targetZ,
+        onClick = { callbacks.onWalkNudge(-0.6f) },
       )
 
       val camId = "$windowId:switch_cam"
@@ -209,7 +223,7 @@ fun SettingsAppContent(
         accent = DragAmber,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onSwitchCamera,
+        onClick = callbacks.onSwitchCamera,
       )
     }
 
@@ -217,23 +231,37 @@ fun SettingsAppContent(
       text =
         String.format(
           Locale.US,
-          "HEADING YAW %+.0f° · PITCH %+.0f° · %s",
+          "6DoF POS (%+.1f, %+.1f, %+.1f)m · YAW %+.0f° · %s",
+          uiState.camX,
+          uiState.camY,
+          uiState.camZ,
           uiState.cameraYawDeg,
-          uiState.cameraPitchDeg,
-          if (uiState.isOrientationSensorAvailable) "3D IMU ACTIVE" else "NO GYRO",
+          telemetry.vioStatus,
         ),
       style = MaterialTheme.typography.labelSmall,
-      color = SlateSilver,
+      color = OpticalCyan.copy(alpha = 0.9f),
     )
 
     HorizontalDivider(color = GlassBorder.copy(alpha = 0.35f))
 
-    // Section 3: Pro Touch Precision
-    SettingsSectionHeader("PRO TOUCH & HAND TRACKING")
+    // Section 3: Tiny On-Device AI & Pro Touch
+    SettingsSectionHeader("ON-DEVICE TINY AI & PRO TOUCH")
     FlowRow(
       horizontalArrangement = Arrangement.spacedBy(6.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+      val aiId = "$windowId:ai_assist"
+      SpatialPillToggle(
+        id = aiId,
+        label = if (config.aiHandAssistEnabled) "Tiny Hand AI ON" else "Tiny Hand AI OFF",
+        selected = config.aiHandAssistEnabled,
+        hovered = hoveredTargetId == aiId,
+        accent = TwoHandViolet,
+        touchBridge = touchBridge,
+        zIndex = targetZ,
+        onClick = callbacks.onToggleAiHandAssist,
+      )
+
       val antiDipId = "$windowId:anti_dip"
       SpatialPillToggle(
         id = antiDipId,
@@ -243,7 +271,7 @@ fun SettingsAppContent(
         accent = PalmEmerald,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onToggleAntiDip,
+        onClick = callbacks.onToggleAntiDip,
       )
 
       val ergoId = "$windowId:ergonomic_zone"
@@ -255,7 +283,7 @@ fun SettingsAppContent(
         accent = OpticalCyan,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onToggleErgonomicZone,
+        onClick = callbacks.onToggleErgonomicZone,
       )
 
       val soundId = "$windowId:spatial_sound"
@@ -267,7 +295,7 @@ fun SettingsAppContent(
         accent = TwoHandViolet,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onToggleSpatialSound,
+        onClick = callbacks.onToggleSpatialSound,
       )
 
       val landmarksId = "$windowId:landmarks"
@@ -279,7 +307,7 @@ fun SettingsAppContent(
         accent = OpticalCyan,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onToggleLandmarks,
+        onClick = callbacks.onToggleLandmarks,
       )
 
       val filterId = "$windowId:filter"
@@ -291,7 +319,7 @@ fun SettingsAppContent(
         accent = if (config.filterEnabled) PalmEmerald else DragAmber,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onToggleFilter,
+        onClick = callbacks.onToggleFilter,
       )
 
       val boxId = "$windowId:calib_box"
@@ -303,9 +331,21 @@ fun SettingsAppContent(
         accent = PinchMagenta,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onToggleCalibrationBox,
+        onClick = callbacks.onToggleCalibrationBox,
       )
     }
+
+    Text(
+      text =
+        String.format(
+          Locale.US,
+          "%s (%d%%) · Single Pinch=Click · Double Pinch=Scroll · Open Hand 5s=Dock",
+          telemetry.aiHandClass.displayLabel,
+          (telemetry.aiConfidence * 100f).roundToInt(),
+        ),
+      style = MaterialTheme.typography.labelSmall,
+      color = TwoHandViolet,
+    )
 
     HorizontalDivider(color = GlassBorder.copy(alpha = 0.35f))
 
@@ -337,6 +377,7 @@ fun SettingsAppContent(
           GestureState.HOVER -> OpticalCyan
           GestureState.PINCH -> PinchMagenta
           GestureState.DRAG -> DragAmber
+          GestureState.SCROLL_DRAG -> PalmEmerald
           GestureState.RELEASE -> PalmEmerald
         }
       val poseColor =
@@ -389,7 +430,7 @@ fun SettingsAppContent(
         accent = SlateSilver,
         touchBridge = touchBridge,
         zIndex = targetZ,
-        onClick = onResetDefaults,
+        onClick = callbacks.onResetDefaults,
       )
     }
 
@@ -398,7 +439,7 @@ fun SettingsAppContent(
       valueText = String.format(Locale.US, "%.2f Hz", config.minCutoff),
       value = config.minCutoff,
       range = 0.05f..5.0f,
-      onValueChange = onMinCutoffChange,
+      onValueChange = callbacks.onMinCutoffChange,
       accent = OpticalCyan,
       testTag = "slider_min_cutoff",
     )
@@ -407,7 +448,7 @@ fun SettingsAppContent(
       valueText = String.format(Locale.US, "%.3f", config.beta),
       value = config.beta,
       range = 0.0f..1.5f,
-      onValueChange = onBetaChange,
+      onValueChange = callbacks.onBetaChange,
       accent = OpticalCyan,
       testTag = "slider_beta",
     )
@@ -416,7 +457,7 @@ fun SettingsAppContent(
       valueText = "${(config.predictionStrength * 100f).roundToInt()}%",
       value = config.predictionStrength,
       range = 0.0f..1.0f,
-      onValueChange = onPredictionStrengthChange,
+      onValueChange = callbacks.onPredictionStrengthChange,
       accent = TwoHandViolet,
       testTag = "slider_prediction",
     )
@@ -425,7 +466,7 @@ fun SettingsAppContent(
       valueText = String.format(Locale.US, "%.2f", config.pinchStartThreshold),
       value = config.pinchStartThreshold,
       range = 0.15f..0.65f,
-      onValueChange = onPinchStartChange,
+      onValueChange = callbacks.onPinchStartChange,
       accent = PinchMagenta,
       testTag = "slider_pinch_start",
     )
@@ -434,7 +475,7 @@ fun SettingsAppContent(
       valueText = String.format(Locale.US, "%.2f", config.pinchReleaseThreshold),
       value = config.pinchReleaseThreshold,
       range = 0.25f..0.85f,
-      onValueChange = onPinchReleaseChange,
+      onValueChange = callbacks.onPinchReleaseChange,
       accent = DragAmber,
       testTag = "slider_pinch_release",
     )
@@ -443,7 +484,7 @@ fun SettingsAppContent(
       valueText = String.format(Locale.US, "%.2f", config.minDetectionConfidence),
       value = config.minDetectionConfidence,
       range = 0.10f..0.95f,
-      onValueChange = onDetectionConfidenceChange,
+      onValueChange = callbacks.onDetectionConfidenceChange,
       accent = PalmEmerald,
       testTag = "slider_detection_conf",
     )
@@ -452,7 +493,7 @@ fun SettingsAppContent(
       valueText = String.format(Locale.US, "%.2f", config.minTrackingConfidence),
       value = config.minTrackingConfidence,
       range = 0.10f..0.95f,
-      onValueChange = onTrackingConfidenceChange,
+      onValueChange = callbacks.onTrackingConfidenceChange,
       accent = PalmEmerald,
       testTag = "slider_tracking_conf",
     )
@@ -461,7 +502,7 @@ fun SettingsAppContent(
       valueText = "${config.trackingFpsCap} fps",
       value = config.trackingFpsCap.toFloat(),
       range = 10f..60f,
-      onValueChange = { onTrackingFpsCapChange(it.roundToInt()) },
+      onValueChange = { callbacks.onTrackingFpsCapChange(it.roundToInt()) },
       accent = IceWhite,
       testTag = "slider_fps_cap",
     )
@@ -546,12 +587,7 @@ private fun SpatialActionChip(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(5.dp),
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = accent,
-      modifier = Modifier.size(14.dp),
-    )
+    Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
     Text(text = label, style = MaterialTheme.typography.labelMedium, color = IceWhite)
   }
 }

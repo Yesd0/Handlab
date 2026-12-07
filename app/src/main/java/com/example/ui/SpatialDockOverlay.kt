@@ -259,7 +259,7 @@ fun SpatialDockOverlay(
     }
 
     Text(
-      text = "Open Palm (hold) or Double-Tap to hide · Two-hand pinch to resize",
+      text = "Hold Open Hand 5s to toggle · Pinch = Click · Double-Pinch = Scroll",
       style = MaterialTheme.typography.labelSmall,
       color = SlateSilver.copy(alpha = 0.85f),
     )

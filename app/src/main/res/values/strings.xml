@@ -13,7 +13,7 @@
     <string name="model_missing_body">Place MediaPipe hand_landmarker.task in app/src/main/assets/ and rebuild to activate live hand tracking.</string>
     <string name="test_target_label">PINCH TO DRAG</string>
     <string name="test_target_grabbed">LOCKED</string>
-    <string name="dock_hint_open_palm">Hold Open Palm or Double-Tap for Apps</string>
+    <string name="dock_hint_open_palm">Hold Open Hand 5s for Apps · Pinch = Click · Double-Pinch = Scroll</string>
     <string name="youtube_title">YouTube</string>
     <string name="browser_title">Spatial Web</string>
     <string name="notes_title">Spatial Notes</string>

@@ -33,6 +33,8 @@ import com.example.tracking.RollingFpsCounter
 import com.example.tracking.TrackingConfig
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.sqrt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,28 +73,30 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
         appType = SpatialAppType.YOUTUBE,
         title = "YouTube",
         roomId = "room_1",
-        anchorYawDeg = 0f,
-        anchorPitchDeg = -2f,
-        depthMeters = 1.35f,
-        widthDp = 330f,
-        heightDp = 285f,
+        worldX = 0f,
+        worldY = 0.04f,
+        worldZ = SpatialWindowState.DEFAULT_SPAWN_DEPTH_METERS,
+        facingYawDeg = 0f,
+        widthDp = 380f,
+        heightDp = 238f,
         isWorldLocked = true,
         zIndex = 10f,
-        url = "https://m.youtube.com",
+        url = "https://www.youtube.com/?app=desktop",
       ),
       SpatialWindowState(
         id = "win_notes_2",
         appType = SpatialAppType.NOTES,
         title = "Studio Notes",
         roomId = "room_2",
-        anchorYawDeg = 0f,
-        anchorPitchDeg = 0f,
-        depthMeters = 1.35f,
-        widthDp = 290f,
+        worldX = 0f,
+        worldY = 0f,
+        worldZ = SpatialWindowState.DEFAULT_SPAWN_DEPTH_METERS,
+        facingYawDeg = 0f,
+        widthDp = 310f,
         heightDp = 220f,
         isWorldLocked = true,
         zIndex = 10f,
-        noteText = "Room 2 (Studio) — Place a different display here while YouTube stays anchored in Living Room!",
+        noteText = "Room 2 (Studio) — Place a different 3D display here while Desktop YouTube stays anchored in Living Room!",
       ),
     )
 
@@ -139,10 +143,12 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   @Volatile private var ergonomicZoneEnabledFlag: Boolean = TrackingConfig().ergonomicZoneEnabled
   @Volatile private var spatialSoundEnabledFlag: Boolean = TrackingConfig().spatialSoundEnabled
   @Volatile private var showCalibrationBoxFlag: Boolean = TrackingConfig().showCalibrationBox
+  @Volatile private var aiHandAssistEnabledFlag: Boolean = TrackingConfig().aiHandAssistEnabled
 
   // Reusable scratch arrays for zero-alloc per-frame math
   private val aimAnchorXY = FloatArray(2)
-  private val dragAngleDelta = FloatArray(2)
+  private val worldDeltaXYZ = FloatArray(3)
+  private val spawnXYZ = FloatArray(3)
 
   // Render-loop interaction state
   private var lastRenderFrameNs: Long = 0L
@@ -153,8 +159,9 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   private var nextWindowCounter = 3
   private var nextZIndex = 20f
 
-  // Pinch drag / two-hand resize / open-palm hold state
+  // Pinch drag / double-pinch scroll / two-hand resize / open-palm hold state
   private var wasPrimaryPinching = false
+  private var wasDoublePinchScrolling = false
   private var activeDragWindowId: String? = null
   private var prevDragCursorX = 0f
   private var prevDragCursorY = 0f
@@ -162,8 +169,8 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   private var wasTwoHandResizing = false
   private var resizeWindowId: String? = null
   private var resizeStartDistancePx = 1f
-  private var resizeStartWidthDp = 320f
-  private var resizeStartHeightDp = 260f
+  private var resizeStartWidthDp = 380f
+  private var resizeStartHeightDp = 238f
 
   private var openPalmHoldStartMs = -1L
   private var openPalmTriggeredCurrentHold = false
@@ -176,6 +183,9 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
       context = application.applicationContext,
       onFrameTracked = ::onTrackingResultReceived,
       onStatusChanged = ::onEngineStatusChanged,
+      onOrientedFrameReady = { orientedBitmap, isFront ->
+        poseTracker.onCameraFrameForOdometry(orientedBitmap, isFront)
+      },
     )
 
   private val cameraController =
@@ -197,11 +207,15 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
         val summary =
           when (event) {
             is GestureEvent.PinchStarted ->
-              String.format(Locale.US, "PINCH START (ratio %.2f)", event.pinchRatio)
+              String.format(Locale.US, "SINGLE PINCH CLICK (ratio %.2f)", event.pinchRatio)
             is GestureEvent.DragMoved ->
-              String.format(Locale.US, "DRAG (%d, %d)", event.x.toInt(), event.y.toInt())
+              String.format(Locale.US, "3D DRAG (%d, %d)", event.x.toInt(), event.y.toInt())
             is GestureEvent.PinchReleased ->
-              if (event.wasDragging) "DRAG RELEASED" else "PINCH RELEASED"
+              if (event.wasDragging) "3D DRAG RELEASED" else "PINCH CLICK DONE"
+            is GestureEvent.DoublePinchScrollStarted -> "DOUBLE-PINCH SCROLL START"
+            is GestureEvent.DoublePinchScrollMoved ->
+              String.format(Locale.US, "SCROLLING (%d, %d)", event.x.toInt(), event.y.toInt())
+            is GestureEvent.DoublePinchScrollEnded -> "DOUBLE-PINCH SCROLL END"
             is GestureEvent.PoseChanged -> "${event.handLabel.uppercase()} ${event.pose.displayLabel}"
             is GestureEvent.TwoHandPinchUpdated ->
               if (event.active) {
@@ -256,7 +270,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   fun recenter3dSpace() {
     playSpatialClick()
     poseTracker.recenter()
-    // Bring the currently focused window in this room gently to (0°, 0°) if user has no visible screens
+    // Bring the currently focused window gently to comfortable 2.25m ahead if no window is visible
     val state = _uiState.value
     val roomWindows = state.windows.filter { it.roomId == state.activeRoomId }
     val hasVisible = roomWindows.any { state.projectedTransforms[it.id]?.isVisibleInFront == true }
@@ -267,11 +281,25 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
         current.copy(
           windows =
             current.windows.map { win ->
-              if (win.id == targetId) win.copy(anchorYawDeg = 0f, anchorPitchDeg = 0f) else win
+              if (win.id == targetId) {
+                win.copy(
+                  worldX = 0f,
+                  worldY = 0.04f,
+                  worldZ = SpatialWindowState.DEFAULT_SPAWN_DEPTH_METERS,
+                  facingYawDeg = 0f,
+                )
+              } else {
+                win
+              }
             }
         )
       }
     }
+  }
+
+  fun walkNudge(forwardMeters: Float) {
+    playSpatialClick()
+    poseTracker.nudgePositionLocal(forwardMeters = forwardMeters, rightMeters = 0f)
   }
 
   fun selectRoom(roomId: String) {
@@ -302,21 +330,36 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   }
 
   /**
-   * Launches a floating spatial app right in front of where the user is currently looking
-   * in the active 3D room.
+   * Launches a floating 6DoF spatial app 2.25m in front of where the user is currently standing
+   * and looking in the active 3D room.
    */
   fun launchApp(appType: SpatialAppType) {
     playSpatialClick()
     val state = _uiState.value
     val activeRoom = state.activeRoomId
+    val yaw = if (spatial3dEnabledFlag) poseTracker.yawDeg else 0f
+    val pitch = if (spatial3dEnabledFlag) poseTracker.pitchDeg.coerceIn(-25f, 25f) else 0f
+    if (spatial3dEnabledFlag) {
+      SpatialProjectionMath.spawnPositionAhead(
+        camX = poseTracker.camX,
+        camY = poseTracker.camY,
+        camZ = poseTracker.camZ,
+        camYawDeg = yaw,
+        camPitchDeg = pitch,
+        depthMeters = SpatialWindowState.DEFAULT_SPAWN_DEPTH_METERS,
+        outXYZ = spawnXYZ,
+      )
+    } else {
+      spawnXYZ[0] = 0f
+      spawnXYZ[1] = 0f
+      spawnXYZ[2] = SpatialWindowState.DEFAULT_SPAWN_DEPTH_METERS
+    }
 
     // Reuse existing Settings window in this room instead of spawning duplicates
     if (appType == SpatialAppType.SETTINGS) {
       val existingSettings =
         state.windows.firstOrNull { it.appType == SpatialAppType.SETTINGS && it.roomId == activeRoom }
       if (existingSettings != null) {
-        val yaw = if (spatial3dEnabledFlag) poseTracker.yawDeg else 0f
-        val pitch = if (spatial3dEnabledFlag) poseTracker.pitchDeg.coerceIn(-25f, 25f) else 0f
         nextZIndex += 1f
         _uiState.update { cur ->
           cur.copy(
@@ -325,7 +368,13 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
             windows =
               cur.windows.map {
                 if (it.id == existingSettings.id) {
-                  it.copy(anchorYawDeg = yaw, anchorPitchDeg = pitch, zIndex = nextZIndex)
+                  it.copy(
+                    worldX = spawnXYZ[0],
+                    worldY = spawnXYZ[1],
+                    worldZ = spawnXYZ[2],
+                    facingYawDeg = yaw,
+                    zIndex = nextZIndex,
+                  )
                 } else {
                   it
                 }
@@ -336,10 +385,14 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
       }
     }
 
-    val yaw = if (spatial3dEnabledFlag) poseTracker.yawDeg else 0f
-    val pitch = if (spatial3dEnabledFlag) poseTracker.pitchDeg.coerceIn(-25f, 25f) else 0f
     val id = "win_${appType.name.lowercase()}_${nextWindowCounter++}"
     nextZIndex += 1f
+    val desktopYtUrl =
+      if (state.config.desktopModeEnabled) {
+        "https://www.youtube.com/?app=desktop"
+      } else {
+        "https://m.youtube.com"
+      }
 
     val newWindow =
       when (appType) {
@@ -349,23 +402,27 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
             appType = appType,
             title = "YouTube",
             roomId = activeRoom,
-            anchorYawDeg = yaw,
-            anchorPitchDeg = pitch,
-            widthDp = 330f,
-            heightDp = 285f,
+            worldX = spawnXYZ[0],
+            worldY = spawnXYZ[1],
+            worldZ = spawnXYZ[2],
+            facingYawDeg = yaw,
+            widthDp = 380f,
+            heightDp = 238f,
             zIndex = nextZIndex,
-            url = "https://m.youtube.com",
+            url = desktopYtUrl,
           )
         SpatialAppType.BROWSER ->
           SpatialWindowState(
             id = id,
             appType = appType,
-            title = "Spatial Web",
+            title = "Desktop Web",
             roomId = activeRoom,
-            anchorYawDeg = yaw,
-            anchorPitchDeg = pitch,
-            widthDp = 330f,
-            heightDp = 290f,
+            worldX = spawnXYZ[0],
+            worldY = spawnXYZ[1],
+            worldZ = spawnXYZ[2],
+            facingYawDeg = yaw,
+            widthDp = 380f,
+            heightDp = 248f,
             zIndex = nextZIndex,
             url = "https://www.google.com",
           )
@@ -375,9 +432,11 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
             appType = appType,
             title = "Spatial Notes",
             roomId = activeRoom,
-            anchorYawDeg = yaw,
-            anchorPitchDeg = pitch,
-            widthDp = 280f,
+            worldX = spawnXYZ[0],
+            worldY = spawnXYZ[1],
+            worldZ = spawnXYZ[2],
+            facingYawDeg = yaw,
+            widthDp = 300f,
             heightDp = 215f,
             zIndex = nextZIndex,
           )
@@ -387,10 +446,12 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
             appType = appType,
             title = "HandLab Settings",
             roomId = activeRoom,
-            anchorYawDeg = yaw,
-            anchorPitchDeg = pitch,
-            widthDp = 332f,
-            heightDp = 390f,
+            worldX = spawnXYZ[0],
+            worldY = spawnXYZ[1],
+            worldZ = spawnXYZ[2],
+            facingYawDeg = yaw,
+            widthDp = 345f,
+            heightDp = 400f,
             zIndex = nextZIndex,
           )
       }
@@ -434,6 +495,9 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
 
   fun toggleWindowWorldLock(windowId: String) {
     playSpatialClick()
+    val camX = poseTracker.camX
+    val camY = poseTracker.camY
+    val camZ = poseTracker.camZ
     val camYaw = poseTracker.yawDeg
     val camPitch = poseTracker.pitchDeg
     _uiState.update { state ->
@@ -443,17 +507,91 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
             if (win.id != windowId) return@map win
             val nextLocked = !win.isWorldLocked
             if (nextLocked) {
-              // Anchor right where it currently sits in 3D room space
+              // Anchor cleanly in 3D world space at its current distance ahead of viewer
+              val dist = win.worldZ.coerceIn(
+                SpatialWindowState.MIN_DEPTH_METERS,
+                SpatialWindowState.MAX_DEPTH_METERS,
+              )
+              SpatialProjectionMath.spawnPositionAhead(
+                camX = camX,
+                camY = camY,
+                camZ = camZ,
+                camYawDeg = camYaw,
+                camPitchDeg = camPitch,
+                depthMeters = dist,
+                outXYZ = spawnXYZ,
+              )
               win.copy(
                 isWorldLocked = true,
-                anchorYawDeg = SpatialProjectionMath.wrapAngleDeg(camYaw + win.anchorYawDeg),
-                anchorPitchDeg = (camPitch + win.anchorPitchDeg).coerceIn(-55f, 55f),
+                worldX = spawnXYZ[0],
+                worldY = spawnXYZ[1],
+                worldZ = spawnXYZ[2],
+                facingYawDeg = camYaw,
               )
             } else {
-              // Follow mode: store relative offset from center
-              val relYaw = SpatialProjectionMath.shortestAngleDeltaDeg(win.anchorYawDeg, camYaw).coerceIn(-28f, 28f)
-              val relPitch = (win.anchorPitchDeg - camPitch).coerceIn(-24f, 24f)
-              win.copy(isWorldLocked = false, anchorYawDeg = relYaw, anchorPitchDeg = relPitch)
+              // Follow mode: keep comfortable distance while following gaze
+              val curDist =
+                state.projectedTransforms[win.id]?.distanceMeters
+                  ?: SpatialWindowState.DEFAULT_SPAWN_DEPTH_METERS
+              win.copy(
+                isWorldLocked = false,
+                worldX = 0f,
+                worldY = 0f,
+                worldZ = curDist.coerceIn(1.35f, 3.4f),
+                facingYawDeg = 0f,
+              )
+            }
+          }
+      )
+    }
+  }
+
+  /**
+   * Pushes (+deltaMeters) or pulls (-deltaMeters) a 3D window along the line of sight from the viewer.
+   */
+  fun adjustWindowDepth(windowId: String, deltaMeters: Float) {
+    playSpatialClick()
+    val camX = poseTracker.camX
+    val camY = poseTracker.camY
+    val camZ = poseTracker.camZ
+    val camYaw = poseTracker.yawDeg
+    val camPitch = poseTracker.pitchDeg
+    _uiState.update { state ->
+      state.copy(
+        windows =
+          state.windows.map { win ->
+            if (win.id != windowId) return@map win
+            if (!win.isWorldLocked || !spatial3dEnabledFlag) {
+              val nextDepth = (win.worldZ + deltaMeters).coerceIn(1.25f, 3.6f)
+              return@map win.copy(worldZ = nextDepth)
+            }
+            val rx = win.worldX - camX
+            val ry = win.worldY - camY
+            val rz = win.worldZ - camZ
+            val dist = sqrt(rx * rx + ry * ry + rz * rz)
+            val newDist =
+              (dist + deltaMeters).coerceIn(
+                SpatialWindowState.MIN_DEPTH_METERS,
+                SpatialWindowState.MAX_DEPTH_METERS,
+              )
+            if (dist > 0.05f) {
+              val inv = newDist / dist
+              win.copy(
+                worldX = camX + rx * inv,
+                worldY = (camY + ry * inv).coerceIn(-2.2f, 2.2f),
+                worldZ = camZ + rz * inv,
+              )
+            } else {
+              SpatialProjectionMath.spawnPositionAhead(
+                camX = camX,
+                camY = camY,
+                camZ = camZ,
+                camYawDeg = camYaw,
+                camPitchDeg = camPitch,
+                depthMeters = newDist,
+                outXYZ = spawnXYZ,
+              )
+              win.copy(worldX = spawnXYZ[0], worldY = spawnXYZ[1], worldZ = spawnXYZ[2])
             }
           }
       )
@@ -461,22 +599,35 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun dragWindowByScreenDelta(windowId: String, deltaXPx: Float, deltaYPx: Float) {
-    SpatialProjectionMath.screenDeltaToAngleDelta(deltaXPx, deltaYPx, lastViewWidthPx, dragAngleDelta)
-    val dYaw = dragAngleDelta[0]
-    val dPitch = dragAngleDelta[1]
+    val camYaw = poseTracker.yawDeg
     _uiState.update { state ->
       state.copy(
         windows =
           state.windows.map { win ->
             if (win.id != windowId) return@map win
-            val newYaw =
-              if (win.isWorldLocked && spatial3dEnabledFlag) {
-                SpatialProjectionMath.wrapAngleDeg(win.anchorYawDeg + dYaw)
-              } else {
-                (win.anchorYawDeg + dYaw).coerceIn(-35f, 35f)
-              }
-            val newPitch = (win.anchorPitchDeg + dPitch).coerceIn(-55f, 55f)
-            win.copy(anchorYawDeg = newYaw, anchorPitchDeg = newPitch)
+            if (win.isWorldLocked && spatial3dEnabledFlag) {
+              val dist =
+                state.projectedTransforms[win.id]?.distanceMeters
+                  ?: SpatialWindowState.DEFAULT_SPAWN_DEPTH_METERS
+              SpatialProjectionMath.screenDragToWorldDelta(
+                deltaXPx = deltaXPx,
+                deltaYPx = deltaYPx,
+                distanceMeters = dist,
+                camYawDeg = camYaw,
+                viewWidthPx = lastViewWidthPx,
+                outWorldDeltaXYZ = worldDeltaXYZ,
+              )
+              win.copy(
+                worldX = (win.worldX + worldDeltaXYZ[0]).coerceIn(-12f, 12f),
+                worldY = (win.worldY + worldDeltaXYZ[1]).coerceIn(-2.2f, 2.2f),
+                worldZ = (win.worldZ + worldDeltaXYZ[2]).coerceIn(-12f, 12f),
+              )
+            } else {
+              win.copy(
+                worldX = (win.worldX + deltaXPx / 260f).coerceIn(-1.2f, 1.2f),
+                worldY = (win.worldY - deltaYPx / 260f).coerceIn(-1.0f, 1.0f),
+              )
+            }
           }
       )
     }
@@ -515,7 +666,20 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  // --- Glass, 3D Space, Pro Touch, & Filter Settings ---
+  // --- Desktop Mode, Glass, 3D Space, Tiny AI, Pro Touch, & Filter Settings ---
+
+  fun toggleDesktopMode() {
+    playSpatialClick()
+    val next = !_uiState.value.config.desktopModeEnabled
+    updateConfig { it.copy(desktopModeEnabled = next) }
+  }
+
+  fun toggleAiHandAssist() {
+    playSpatialClick()
+    val next = !_uiState.value.config.aiHandAssistEnabled
+    aiHandAssistEnabledFlag = next
+    updateConfig { it.copy(aiHandAssistEnabled = next) }
+  }
 
   fun selectGlassStyle(style: GlassStyle) {
     playSpatialClick()
@@ -650,6 +814,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
     ergonomicZoneEnabledFlag = defaults.ergonomicZoneEnabled
     spatialSoundEnabledFlag = defaults.spatialSoundEnabled
     showCalibrationBoxFlag = defaults.showCalibrationBox
+    aiHandAssistEnabledFlag = defaults.aiHandAssistEnabled
     renderState.showLandmarks = defaults.showLandmarks
     renderState.filterEnabled = defaults.filterEnabled
     renderState.showCalibrationBox = defaults.showCalibrationBox
@@ -753,7 +918,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
       ergonomicZoneEnabled = ergonomicZoneEnabledFlag,
     )
 
-    // 4. Advance gesture state machine
+    // 4. Advance AI-enhanced gesture state machine (Single Pinch Click + Double Pinch Scroll)
     val gestureSnap =
       gestureDetector.process(
         frame = activeFrame,
@@ -762,6 +927,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
         pinchStartThreshold = pinchStartThreshold,
         pinchReleaseThreshold = pinchReleaseThreshold,
         nowMs = nowMs,
+        aiHandAssistEnabled = aiHandAssistEnabledFlag,
       )
     renderState.gestureSnapshot = gestureSnap
 
@@ -777,10 +943,13 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
       )
     }
 
-    // 6. Open-Palm hold gesture (0.45s) -> summon/dismiss floating Spatial App Dock
+    // 6. Open-Palm 5-second hold gesture -> summon/dismiss floating Spatial App & Settings Dock
     updateOpenPalmDockGesture(gestureSnap.primaryPose, hasPrimaryHand, nowMs)
 
-    // 7. Project all floating windows in active room using live 3D IMU orientation
+    // 7. Project all floating windows in active room using full 6DoF pose (position + orientation)
+    val camX = poseTracker.camX
+    val camY = poseTracker.camY
+    val camZ = poseTracker.camZ
     val camYaw = poseTracker.yawDeg
     val camPitch = poseTracker.pitchDeg
     val stateNow = _uiState.value
@@ -791,10 +960,13 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
 
     for (win in activeRoomWindows) {
       val proj =
-        SpatialProjectionMath.projectWindow(
+        SpatialProjectionMath.projectWindow6DoF(
           window = win,
-          cameraYawDeg = camYaw,
-          cameraPitchDeg = camPitch,
+          camX = camX,
+          camY = camY,
+          camZ = camZ,
+          camYawDeg = camYaw,
+          camPitchDeg = camPitch,
           spatial3dEnabled = spatial3dEnabledFlag,
           viewWidthPx = viewWidth,
           viewHeightPx = viewHeight,
@@ -808,7 +980,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
     renderState.offscreenLeftCount = leftOffscreen
     renderState.offscreenRightCount = rightOffscreen
 
-    // 8. Spatial hand interactions: Hover, Anti-Dip Pinch Click, 3D Window Grab, WebView Touch, Two-Hand Resize
+    // 8. Spatial hand interactions: Hover, Single-Pinch Click, Double-Pinch Scroll, 3D Grab, Two-Hand Resize
     val hoveredId =
       if (cursorPredictor.isVisible) {
         touchBridge.findHoveredTargetId(cursorPredictor.x, cursorPredictor.y)
@@ -839,15 +1011,22 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
           gestureState = gestureSnap.state,
           primaryPose = gestureSnap.primaryPose,
           secondaryPose = gestureSnap.secondaryPose,
+          aiHandClass = gestureSnap.aiHandClass,
+          aiConfidence = gestureSnap.aiConfidence,
+          vioStatus = poseTracker.vioNet.statusLabel,
           pinchRatio = gestureSnap.pinchRatio,
           handConfidence = gestureSnap.primaryHandConfidence,
           handCount = if (frameFresh) activeFrame.handCount else 0,
+          isDoublePinchScrolling = gestureSnap.isDoublePinchScrolling,
           isTwoHandPinching = gestureSnap.isTwoHandPinching,
           twoHandDistancePx = gestureSnap.twoHandDistancePx,
         )
       _uiState.update { cur ->
         cur.copy(
           projectedTransforms = projectedMap,
+          camX = camX,
+          camY = camY,
+          camZ = camZ,
           cameraYawDeg = camYaw,
           cameraPitchDeg = camPitch,
           hoveredTargetId = hoveredId,
@@ -856,7 +1035,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
         )
       }
     } else if (activeRoomWindows.isNotEmpty() || hoverChanged) {
-      // Keep 3D spatial window projection silky smooth at display refresh rate when turning head/device
+      // Keep 6DoF 3D spatial window projection silky smooth at display refresh rate when moving/turning
       _uiState.update { cur ->
         cur.copy(
           projectedTransforms = projectedMap,
@@ -868,22 +1047,31 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   }
 
   private fun updateOpenPalmDockGesture(pose: HandPose, hasHand: Boolean, nowMs: Long) {
-    if (hasHand && pose == HandPose.OPEN_PALM && activeDragWindowId == null && !touchBridge.isTouchingWebView()) {
+    if (
+      hasHand &&
+        pose == HandPose.OPEN_PALM &&
+        activeDragWindowId == null &&
+        !touchBridge.isScrollingWebView()
+    ) {
       if (openPalmHoldStartMs < 0L) {
         openPalmHoldStartMs = nowMs
         openPalmTriggeredCurrentHold = false
       }
       val elapsed = nowMs - openPalmHoldStartMs
       renderState.openPalmHoldProgress = (elapsed.toFloat() / OPEN_PALM_HOLD_MS).coerceIn(0f, 1f)
+      renderState.openPalmSecondsRemaining =
+        ceil((OPEN_PALM_HOLD_MS - elapsed).coerceAtLeast(0L) / 1000f).toInt().coerceIn(1, 5)
       if (elapsed >= OPEN_PALM_HOLD_MS && !openPalmTriggeredCurrentHold) {
         openPalmTriggeredCurrentHold = true
         toggleDock()
         renderState.openPalmHoldProgress = 0f
+        renderState.openPalmSecondsRemaining = 5
       }
     } else {
       openPalmHoldStartMs = -1L
       openPalmTriggeredCurrentHold = false
       renderState.openPalmHoldProgress = 0f
+      renderState.openPalmSecondsRemaining = 5
     }
   }
 
@@ -898,6 +1086,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
     if (gestureSnap.isTwoHandPinching && gestureSnap.twoHandDistancePx > 20f) {
       if (!wasTwoHandResizing) {
         wasTwoHandResizing = true
+        wasDoublePinchScrolling = false
         touchBridge.cancelActiveWebViewTouch()
         activeDragWindowId = null
         val targetWin =
@@ -932,7 +1121,40 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
       resizeWindowId = null
     }
 
-    // B. Primary Hand Single Pinch -> Anti-Dip Click / 3D Window Drag / YouTube WebView Touch+Scroll
+    // B. Double-Pinch Hold -> Smooth Scroll Mode inside Desktop YouTube & Web Browser
+    val isScrollDragging = cursorPredictor.isVisible && gestureSnap.state == GestureState.SCROLL_DRAG
+    if (isScrollDragging) {
+      if (!wasDoublePinchScrolling) {
+        wasDoublePinchScrolling = true
+        wasPrimaryPinching = false
+        activeDragWindowId = null
+        val sortedWindows = activeRoomWindows.sortedByDescending { it.zIndex }
+        for (win in sortedWindows) {
+          val proj = projectedMap[win.id] ?: continue
+          if (!proj.isVisibleInFront || proj.isViewingBack) continue
+          if (
+            (win.appType == SpatialAppType.YOUTUBE || win.appType == SpatialAppType.BROWSER) &&
+              proj.contains(cursorPredictor.x, cursorPredictor.y)
+          ) {
+            focusWindow(win.id)
+            if (touchBridge.onWebViewScrollDown(win.id, cursorPredictor.x, cursorPredictor.y)) {
+              playSpatialClick()
+            }
+            break
+          }
+        }
+      } else if (touchBridge.isScrollingWebView()) {
+        touchBridge.onWebViewScrollMove(cursorPredictor.x, cursorPredictor.y)
+      }
+      return
+    } else if (wasDoublePinchScrolling) {
+      wasDoublePinchScrolling = false
+      if (touchBridge.isScrollingWebView()) {
+        touchBridge.onWebViewScrollUp(cursorPredictor.x, cursorPredictor.y)
+      }
+    }
+
+    // C. Single Pinch -> Anti-Dip Crisp Click inside apps OR Grab 3D Window Bar
     val isPinching =
       cursorPredictor.isVisible &&
         (gestureSnap.state == GestureState.PINCH || gestureSnap.state == GestureState.DRAG)
@@ -950,7 +1172,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
       val aimX = aimAnchorXY[0]
       val aimY = aimAnchorXY[1]
 
-      // 1. Check Compose spatial hit targets first (Dock orbs, Close/Pin, Settings toggles, Web toolbar)
+      // 1. Check Compose spatial hit targets first (Dock orbs, Close/Pin/Depth, Settings controls)
       if (touchBridge.tryClickHitTarget(aimX, aimY)) {
         playSpatialClick()
         return
@@ -965,16 +1187,17 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
         val proj = projectedMap[win.id] ?: continue
         if (!proj.isVisibleInFront) continue
 
-        // VisionOS Bottom Spatial Grab Bar OR Top Header Bar -> Grab & move window in 3D room!
+        // VisionOS Bottom Spatial Grab Bar OR Top Header Bar -> Grab & move window in 3D room
         val inBottomBar =
-          aimX >= proj.centerX - 80f * density &&
-            aimX <= proj.centerX + 80f * density &&
+          aimX >= proj.centerX - 84f * density &&
+            aimX <= proj.centerX + 84f * density &&
             aimY >= proj.bottom - 8f * density &&
             aimY <= proj.bottom + grabBarBandPx
 
         val inHeaderBar =
-          aimX >= proj.left &&
-            aimX <= proj.right - 72f * density &&
+          !proj.isViewingBack &&
+            aimX >= proj.left &&
+            aimX <= proj.right - 96f * density &&
             aimY >= proj.top &&
             aimY <= proj.top + headerBandPx
 
@@ -987,11 +1210,11 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
           return
         }
 
-        // Inside WebView content -> inject real ACTION_DOWN for YouTube click & scroll!
-        if (proj.contains(aimX, aimY)) {
+        // Inside front WebView content -> Single Pinch = crisp click (never scrolls!)
+        if (!proj.isViewingBack && proj.contains(aimX, aimY)) {
           focusWindow(win.id)
           if (win.appType == SpatialAppType.YOUTUBE || win.appType == SpatialAppType.BROWSER) {
-            if (touchBridge.onWebViewPinchDown(win.id, aimX, aimY)) {
+            if (touchBridge.dispatchWebViewSingleClick(win.id, aimX, aimY)) {
               playSpatialClick()
             }
           }
@@ -1008,17 +1231,12 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
         if (abs(dx) > 0.25f || abs(dy) > 0.25f) {
           dragWindowByScreenDelta(dragId, dx, dy)
         }
-      } else if (touchBridge.isTouchingWebView()) {
-        touchBridge.onWebViewPinchMove(cursorPredictor.x, cursorPredictor.y)
       }
     } else if (!isPinching && wasPrimaryPinching) {
       wasPrimaryPinching = false
       if (activeDragWindowId != null) {
         activeDragWindowId = null
         playSpatialClick()
-      }
-      if (touchBridge.isTouchingWebView()) {
-        touchBridge.onWebViewPinchUp(cursorPredictor.x, cursorPredictor.y)
       }
     }
   }
@@ -1078,7 +1296,7 @@ class HandLabViewModel(application: Application) : AndroidViewModel(application)
   private companion object {
     const val TELEMETRY_INTERVAL_MS = 66L
     const val TRACKING_STALE_MS = 450L
-    const val OPEN_PALM_HOLD_MS = 450L
+    const val OPEN_PALM_HOLD_MS = 5000L
     const val ANTI_DIP_LOOKBACK_MS = 65L
   }
 }

@@ -1,8 +1,13 @@
 package com.example
 
+import com.example.ai.AiHandClass
+import com.example.ai.TinyHandGestureNet
 import com.example.gesture.GestureDetectorEngine
 import com.example.gesture.GestureState
 import com.example.gesture.HandPose
+import com.example.spatial.SpatialAppType
+import com.example.spatial.SpatialProjectionMath
+import com.example.spatial.SpatialWindowState
 import com.example.tracking.CoordinateMapper
 import com.example.tracking.CursorPredictor
 import com.example.tracking.HandLandmarkIndex
@@ -161,59 +166,163 @@ class HandLabMathTest {
   }
 
   @Test
-  fun spatialProjection_anchorsWindowIn3dSpaceAndCullsBehind() {
+  fun spatialProjection6DoF_scalesWithDepthAndDetectsWalkBehindBackFace() {
     val win =
-      com.example.spatial.SpatialWindowState(
+      SpatialWindowState(
         id = "yt",
-        appType = com.example.spatial.SpatialAppType.YOUTUBE,
+        appType = SpatialAppType.YOUTUBE,
         title = "YouTube",
         roomId = "room_1",
-        anchorYawDeg = 0f,
-        anchorPitchDeg = 0f,
+        worldX = 0f,
+        worldY = 0f,
+        worldZ = 2.25f,
+        facingYawDeg = 0f,
       )
 
-    // Looking straight ahead -> centered with zero 3D tilt
+    // 1. Standing at origin looking straight ahead at screen (2.25m away) -> front view, comfortable scale
     val front =
-      com.example.spatial.SpatialProjectionMath.projectWindow(
+      SpatialProjectionMath.projectWindow6DoF(
         window = win,
-        cameraYawDeg = 0f,
-        cameraPitchDeg = 0f,
+        camX = 0f,
+        camY = 0f,
+        camZ = 0f,
+        camYawDeg = 0f,
+        camPitchDeg = 0f,
         spatial3dEnabled = true,
         viewWidthPx = 1080f,
         viewHeightPx = 2400f,
         density = 2.75f,
       )
     assertTrue(front.isVisibleInFront)
+    assertFalse("Should be viewing front face from origin", front.isViewingBack)
     assertEquals(540f, front.centerX, 0.5f)
     assertEquals(0f, front.rotationYDeg, 0.1f)
+    assertEquals(2.25f, front.distanceMeters, 0.02f)
 
-    // Turning 20 degrees right -> window shifts left and tilts in 3D perspective
-    val turned =
-      com.example.spatial.SpatialProjectionMath.projectWindow(
+    // 2. Stepping backward (camZ = -1.5m -> 3.75m away) shrinks screen proportionally
+    val steppedBack =
+      SpatialProjectionMath.projectWindow6DoF(
         window = win,
-        cameraYawDeg = 20f,
-        cameraPitchDeg = 0f,
+        camX = 0f,
+        camY = 0f,
+        camZ = -1.5f,
+        camYawDeg = 0f,
+        camPitchDeg = 0f,
         spatial3dEnabled = true,
         viewWidthPx = 1080f,
         viewHeightPx = 2400f,
         density = 2.75f,
       )
-    assertTrue(turned.isVisibleInFront)
-    assertTrue("Expected window to shift left of center, got ${turned.centerX}", turned.centerX < 400f)
-    assertTrue("Expected positive 3D rotationY tilt, got ${turned.rotationYDeg}", turned.rotationYDeg > 5f)
+    assertTrue(steppedBack.isVisibleInFront)
+    assertTrue(
+      "Expected stepping back to shrink scale (${steppedBack.scale} < ${front.scale})",
+      steppedBack.scale < front.scale * 0.72f,
+    )
 
-    // Turning 110 degrees away (another wall/room) -> culled from front frustum
-    val behind =
-      com.example.spatial.SpatialProjectionMath.projectWindow(
+    // 3. Stepping forward (camZ = +1.0m -> 1.25m away) grows screen proportionally
+    val steppedForward =
+      SpatialProjectionMath.projectWindow6DoF(
         window = win,
-        cameraYawDeg = 110f,
-        cameraPitchDeg = 0f,
+        camX = 0f,
+        camY = 0f,
+        camZ = 1.0f,
+        camYawDeg = 0f,
+        camPitchDeg = 0f,
         spatial3dEnabled = true,
         viewWidthPx = 1080f,
         viewHeightPx = 2400f,
         density = 2.75f,
       )
-    assertFalse(behind.isVisibleInFront)
+    assertTrue(steppedForward.isVisibleInFront)
+    assertTrue(
+      "Expected stepping forward to enlarge scale (${steppedForward.scale} > ${front.scale})",
+      steppedForward.scale > front.scale * 1.4f,
+    )
+
+    // 4. Walking PAST the fixed screen (camZ = 4.0m) and turning 180° around -> sees physical 3D BACK panel!
+    val behindScreen =
+      SpatialProjectionMath.projectWindow6DoF(
+        window = win,
+        camX = 0f,
+        camY = 0f,
+        camZ = 4.0f,
+        camYawDeg = 180f,
+        camPitchDeg = 0f,
+        spatial3dEnabled = true,
+        viewWidthPx = 1080f,
+        viewHeightPx = 2400f,
+        density = 2.75f,
+      )
+    assertTrue("Screen should remain visible when standing behind it looking back", behindScreen.isVisibleInFront)
+    assertTrue("Expected back-face flag when viewing screen from behind", behindScreen.isViewingBack)
+
+    // 5. Turning 110° away -> culled from front frustum
+    val turnedAway =
+      SpatialProjectionMath.projectWindow6DoF(
+        window = win,
+        camX = 0f,
+        camY = 0f,
+        camZ = 0f,
+        camYawDeg = 110f,
+        camPitchDeg = 0f,
+        spatial3dEnabled = true,
+        viewWidthPx = 1080f,
+        viewHeightPx = 2400f,
+        density = 2.75f,
+      )
+    assertFalse(turnedAway.isVisibleInFront)
+  }
+
+  @Test
+  fun gestureStateMachine_doublePinchEntersScrollDragMode() {
+    val detector = GestureDetectorEngine()
+    val frame = buildSyntheticHandFrame(thumbIndexGap = 0.14f)
+
+    // 1. First quick pinch -> PINCH -> RELEASE
+    detector.process(frame, 300f, 400f, 0.36f, 0.50f, nowMs = 100L)
+    setThumbIndexGap(frame, 0.04f)
+    detector.process(frame, 300f, 400f, 0.36f, 0.50f, nowMs = 120L)
+    var snap = detector.process(frame, 300f, 400f, 0.36f, 0.50f, nowMs = 165L)
+    assertEquals(GestureState.PINCH, snap.state)
+
+    // Release 1st pinch at t = 250ms
+    setThumbIndexGap(frame, 0.14f)
+    detector.process(frame, 300f, 400f, 0.36f, 0.50f, nowMs = 200L)
+    snap = detector.process(frame, 300f, 400f, 0.36f, 0.50f, nowMs = 250L)
+    assertEquals(GestureState.RELEASE, snap.state)
+
+    // 2. Second pinch within 480ms window (t = 380ms) -> SCROLL_DRAG!
+    setThumbIndexGap(frame, 0.04f)
+    detector.process(frame, 300f, 400f, 0.36f, 0.50f, nowMs = 340L)
+    snap = detector.process(frame, 300f, 400f, 0.36f, 0.50f, nowMs = 385L)
+    assertEquals(GestureState.SCROLL_DRAG, snap.state)
+    assertTrue(snap.isDoublePinchScrolling)
+
+    // Release scroll
+    setThumbIndexGap(frame, 0.14f)
+    detector.process(frame, 300f, 520f, 0.36f, 0.50f, nowMs = 430L)
+    snap = detector.process(frame, 300f, 520f, 0.36f, 0.50f, nowMs = 480L)
+    assertEquals(GestureState.RELEASE, snap.state)
+    assertFalse(snap.isDoublePinchScrolling)
+  }
+
+  @Test
+  fun tinyHandGestureNet_classifiesOpenPalmPinchAndFist() {
+    val net = TinyHandGestureNet()
+
+    val openFrame = buildOpenPalmFrame()
+    val openPred = net.predict(openFrame.hands[0].activeNormalized, 1000f, 1000f)
+    assertEquals(AiHandClass.OPEN_PALM, openPred)
+
+    net.reset()
+    val fistFrame = buildFistFrame()
+    val fistPred = net.predict(fistFrame.hands[0].activeNormalized, 1000f, 1000f)
+    assertEquals(AiHandClass.FIST, fistPred)
+
+    net.reset()
+    val pinchFrame = buildPinchFrame()
+    val pinchPred = net.predict(pinchFrame.hands[0].activeNormalized, 1000f, 1000f)
+    assertEquals(AiHandClass.PINCH, pinchPred)
   }
 
   @Test
@@ -283,17 +392,21 @@ class HandLabMathTest {
     val frame = buildSyntheticHandFrame(0.22f)
     val arr = frame.hands[0].activeNormalized
     setLm(arr, HandLandmarkIndex.WRIST, 0.50f, 0.80f)
-    setLm(arr, HandLandmarkIndex.THUMB_TIP, 0.25f, 0.58f)
-    setLm(arr, HandLandmarkIndex.INDEX_PIP, 0.40f, 0.56f)
-    setLm(arr, HandLandmarkIndex.INDEX_TIP, 0.38f, 0.36f)
+    setLm(arr, HandLandmarkIndex.THUMB_CMC, 0.42f, 0.74f)
+    setLm(arr, HandLandmarkIndex.THUMB_MCP, 0.34f, 0.66f)
+    setLm(arr, HandLandmarkIndex.THUMB_TIP, 0.24f, 0.56f)
+    setLm(arr, HandLandmarkIndex.INDEX_MCP, 0.42f, 0.62f)
+    setLm(arr, HandLandmarkIndex.INDEX_PIP, 0.40f, 0.50f)
+    setLm(arr, HandLandmarkIndex.INDEX_TIP, 0.38f, 0.34f)
     setLm(arr, HandLandmarkIndex.MIDDLE_MCP, 0.50f, 0.60f)
-    setLm(arr, HandLandmarkIndex.MIDDLE_PIP, 0.50f, 0.52f)
-    setLm(arr, HandLandmarkIndex.MIDDLE_TIP, 0.50f, 0.32f)
-    setLm(arr, HandLandmarkIndex.RING_PIP, 0.58f, 0.54f)
-    setLm(arr, HandLandmarkIndex.RING_TIP, 0.60f, 0.36f)
-    setLm(arr, HandLandmarkIndex.PINKY_MCP, 0.64f, 0.64f)
-    setLm(arr, HandLandmarkIndex.PINKY_PIP, 0.66f, 0.58f)
-    setLm(arr, HandLandmarkIndex.PINKY_TIP, 0.70f, 0.44f)
+    setLm(arr, HandLandmarkIndex.MIDDLE_PIP, 0.50f, 0.48f)
+    setLm(arr, HandLandmarkIndex.MIDDLE_TIP, 0.50f, 0.30f)
+    setLm(arr, HandLandmarkIndex.RING_MCP, 0.57f, 0.62f)
+    setLm(arr, HandLandmarkIndex.RING_PIP, 0.58f, 0.50f)
+    setLm(arr, HandLandmarkIndex.RING_TIP, 0.60f, 0.34f)
+    setLm(arr, HandLandmarkIndex.PINKY_MCP, 0.64f, 0.65f)
+    setLm(arr, HandLandmarkIndex.PINKY_PIP, 0.66f, 0.55f)
+    setLm(arr, HandLandmarkIndex.PINKY_TIP, 0.70f, 0.42f)
     return frame
   }
 
@@ -301,17 +414,30 @@ class HandLabMathTest {
     val frame = buildSyntheticHandFrame(0.12f)
     val arr = frame.hands[0].activeNormalized
     setLm(arr, HandLandmarkIndex.WRIST, 0.50f, 0.80f)
-    setLm(arr, HandLandmarkIndex.THUMB_TIP, 0.50f, 0.62f)
-    setLm(arr, HandLandmarkIndex.INDEX_PIP, 0.42f, 0.56f)
-    setLm(arr, HandLandmarkIndex.INDEX_TIP, 0.44f, 0.64f)
+    setLm(arr, HandLandmarkIndex.THUMB_CMC, 0.42f, 0.74f)
+    setLm(arr, HandLandmarkIndex.THUMB_MCP, 0.38f, 0.66f)
+    setLm(arr, HandLandmarkIndex.THUMB_TIP, 0.48f, 0.62f)
+    setLm(arr, HandLandmarkIndex.INDEX_MCP, 0.42f, 0.60f)
+    setLm(arr, HandLandmarkIndex.INDEX_PIP, 0.42f, 0.54f)
+    setLm(arr, HandLandmarkIndex.INDEX_TIP, 0.44f, 0.66f)
     setLm(arr, HandLandmarkIndex.MIDDLE_MCP, 0.50f, 0.60f)
-    setLm(arr, HandLandmarkIndex.MIDDLE_PIP, 0.50f, 0.54f)
-    setLm(arr, HandLandmarkIndex.MIDDLE_TIP, 0.50f, 0.65f)
-    setLm(arr, HandLandmarkIndex.RING_PIP, 0.57f, 0.56f)
-    setLm(arr, HandLandmarkIndex.RING_TIP, 0.56f, 0.66f)
+    setLm(arr, HandLandmarkIndex.MIDDLE_PIP, 0.50f, 0.53f)
+    setLm(arr, HandLandmarkIndex.MIDDLE_TIP, 0.50f, 0.66f)
+    setLm(arr, HandLandmarkIndex.RING_MCP, 0.57f, 0.61f)
+    setLm(arr, HandLandmarkIndex.RING_PIP, 0.57f, 0.55f)
+    setLm(arr, HandLandmarkIndex.RING_TIP, 0.56f, 0.67f)
     setLm(arr, HandLandmarkIndex.PINKY_MCP, 0.63f, 0.64f)
-    setLm(arr, HandLandmarkIndex.PINKY_PIP, 0.63f, 0.59f)
-    setLm(arr, HandLandmarkIndex.PINKY_TIP, 0.61f, 0.68f)
+    setLm(arr, HandLandmarkIndex.PINKY_PIP, 0.63f, 0.58f)
+    setLm(arr, HandLandmarkIndex.PINKY_TIP, 0.61f, 0.69f)
+    return frame
+  }
+
+  private fun buildPinchFrame(): MutableTrackingFrame {
+    val frame = buildOpenPalmFrame()
+    val arr = frame.hands[0].activeNormalized
+    setLm(arr, HandLandmarkIndex.THUMB_TIP, 0.40f, 0.48f)
+    setLm(arr, HandLandmarkIndex.INDEX_PIP, 0.41f, 0.52f)
+    setLm(arr, HandLandmarkIndex.INDEX_TIP, 0.41f, 0.48f)
     return frame
   }
 

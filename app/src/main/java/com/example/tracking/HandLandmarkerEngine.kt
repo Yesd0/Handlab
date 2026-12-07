@@ -33,6 +33,7 @@ class HandLandmarkerEngine(
   private val context: Context,
   private val onFrameTracked: (MutableTrackingFrame) -> Unit,
   private val onStatusChanged: (ModelStatus, DelegateMode, String?) -> Unit,
+  private val onOrientedFrameReady: ((Bitmap, Boolean) -> Unit)? = null,
 ) {
   private val mlExecutor: ExecutorService =
     Executors.newSingleThreadExecutor { runnable ->
@@ -186,9 +187,10 @@ class HandLandmarkerEngine(
     transformMatrix.postTranslate(dstWidth * 0.5f, dstHeight * 0.5f)
     canvas.drawBitmap(raw, transformMatrix, null)
 
-    // 3. Submit to MediaPipe asynchronously on the dedicated ML thread
+    // 3. Submit to MediaPipe asynchronously on the dedicated ML thread + feed tiny 6DoF VIO model
     mlExecutor.execute {
       if (isClosed.get()) return@execute
+      onOrientedFrameReady?.invoke(oriented, isFrontCamera)
       val landmarker = handLandmarker ?: return@execute
       try {
         var frameTsMs = SystemClock.uptimeMillis()

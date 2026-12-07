@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ai.AiHandClass
 import com.example.gesture.GestureState
 import com.example.gesture.HandPose
 import com.example.gesture.MutableGestureSnapshot
@@ -20,9 +21,13 @@ data class TelemetrySnapshot(
   val gestureState: GestureState = GestureState.IDLE,
   val primaryPose: HandPose = HandPose.NONE,
   val secondaryPose: HandPose = HandPose.NONE,
+  val aiHandClass: AiHandClass = AiHandClass.NEUTRAL,
+  val aiConfidence: Float = 0f,
+  val vioStatus: String = "WORLD LOCKED",
   val pinchRatio: Float = 1f,
   val handConfidence: Float = 0f,
   val handCount: Int = 0,
+  val isDoublePinchScrolling: Boolean = false,
   val isTwoHandPinching: Boolean = false,
   val twoHandDistancePx: Float = 0f,
 )
@@ -42,6 +47,9 @@ data class HandLabUiState(
   val focusedWindowId: String? = null,
   val draggingWindowId: String? = null,
   val hoveredTargetId: String? = null,
+  val camX: Float = 0f,
+  val camY: Float = 0f,
+  val camZ: Float = 0f,
   val cameraYawDeg: Float = 0f,
   val cameraPitchDeg: Float = 0f,
   val isOrientationSensorAvailable: Boolean = true,
@@ -50,12 +58,9 @@ data class HandLabUiState(
   val statusMessage: String? = null,
   val cameraError: String? = null,
   val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
-  val lastEventSummary: String = "Hold Open Palm or Double-Tap for Apps",
+  val lastEventSummary: String = "Hold Open Hand 5s for Apps · Pinch = Click · Double-Pinch = Scroll",
 )
 
-/**
- * Pre-allocated mutable state for the optional calibration test square.
- */
 class MutableTestSquareState {
   var centerX: Float = 0f
   var centerY: Float = 0f
@@ -128,10 +133,6 @@ class MutableTestSquareState {
   }
 }
 
-/**
- * Container of pre-allocated per-frame render objects read directly inside Canvas DrawScope
- * so 60-120 Hz rendering never allocates or triggers unnecessary Compose recompositions.
- */
 class RenderLoopState(
   val frame: MutableTrackingFrame = MutableTrackingFrame(),
   val cursor: CursorPredictor = CursorPredictor(),
@@ -141,6 +142,7 @@ class RenderLoopState(
   var filterEnabled: Boolean = true,
   var showCalibrationBox: Boolean = false,
   var openPalmHoldProgress: Float = 0f,
+  var openPalmSecondsRemaining: Int = 5,
   var offscreenLeftCount: Int = 0,
   var offscreenRightCount: Int = 0,
 )

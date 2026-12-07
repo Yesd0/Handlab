@@ -380,9 +380,15 @@ private fun DrawScope.drawSpatialCursor(
   val alpha = cursor.visibilityAlpha.coerceIn(0f, 1f)
   val pinchT = cursor.pinchVisualProgress.coerceIn(0f, 1f)
   val state = renderState.gestureSnapshot.state
+  val isScrolling = state == GestureState.SCROLL_DRAG
   val center = Offset(cursor.x, cursor.y)
 
-  val activePinchColor = if (state == GestureState.DRAG) DragAmber else PinchMagenta
+  val activePinchColor =
+    when {
+      isScrolling -> PalmEmerald
+      state == GestureState.DRAG -> DragAmber
+      else -> PinchMagenta
+    }
   val primaryColor = lerp(OpticalCyan, activePinchColor, pinchT)
 
   val baseRadius = assets.cursorBaseRadiusPx
@@ -421,10 +427,21 @@ private fun DrawScope.drawSpatialCursor(
     )
   }
 
-  // Open-Palm hold progress arc for summoning the floating App Dock
+  // Distinct Double-Pinch Scroll visual badge
+  if (isScrolling) {
+    drawLabelBadge(
+      text = "SCROLL",
+      centerX = center.x,
+      centerY = center.y - radius - 18f,
+      borderColor = PalmEmerald,
+      assets = assets,
+    )
+  }
+
+  // 5-Second Open-Palm hold progress arc + live countdown for summoning Apps & Settings Dock
   val palmProgress = renderState.openPalmHoldProgress
-  if (palmProgress > 0.04f) {
-    val arcR = radius * 1.65f
+  if (palmProgress > 0.03f) {
+    val arcR = radius * 1.75f
     drawArc(
       color = PalmEmerald.copy(alpha = 0.95f * alpha),
       startAngle = -90f,
@@ -433,6 +450,13 @@ private fun DrawScope.drawSpatialCursor(
       topLeft = Offset(center.x - arcR, center.y - arcR),
       size = Size(arcR * 2f, arcR * 2f),
       style = assets.palmArcStroke,
+    )
+    drawLabelBadge(
+      text = "APPS ${renderState.openPalmSecondsRemaining}s",
+      centerX = center.x,
+      centerY = center.y - arcR - 18f,
+      borderColor = PalmEmerald,
+      assets = assets,
     )
   }
 

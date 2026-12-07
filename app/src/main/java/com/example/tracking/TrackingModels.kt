@@ -78,6 +78,8 @@ data class TrackingConfig(
   val ergonomicZoneEnabled: Boolean = true,
   val spatialSoundEnabled: Boolean = true,
   val showCalibrationBox: Boolean = false,
+  val desktopModeEnabled: Boolean = true,
+  val aiHandAssistEnabled: Boolean = true,
 )
 
 /**

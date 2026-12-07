@@ -1,10 +1,13 @@
 package com.example.gesture
 
+import com.example.ai.AiHandClass
+
 enum class GestureState {
   IDLE,
   HOVER,
   PINCH,
   DRAG,
+  SCROLL_DRAG,
   RELEASE,
 }
 
@@ -41,6 +44,26 @@ sealed interface GestureEvent {
     override val timestampMs: Long,
   ) : GestureEvent
 
+  data class DoublePinchScrollStarted(
+    val x: Float,
+    val y: Float,
+    override val timestampMs: Long,
+  ) : GestureEvent
+
+  data class DoublePinchScrollMoved(
+    val x: Float,
+    val y: Float,
+    val deltaX: Float,
+    val deltaY: Float,
+    override val timestampMs: Long,
+  ) : GestureEvent
+
+  data class DoublePinchScrollEnded(
+    val x: Float,
+    val y: Float,
+    override val timestampMs: Long,
+  ) : GestureEvent
+
   data class PoseChanged(
     val handLabel: String,
     val pose: HandPose,
@@ -58,17 +81,20 @@ sealed interface GestureEvent {
 }
 
 /**
- * Reusable zero-allocation snapshot of current gesture detection output.
+ * Reusable zero-allocation snapshot of current gesture & tiny AI classifier output.
  */
 class MutableGestureSnapshot {
   var state: GestureState = GestureState.IDLE
   var primaryPose: HandPose = HandPose.NONE
   var secondaryPose: HandPose = HandPose.NONE
+  var aiHandClass: AiHandClass = AiHandClass.NEUTRAL
+  var aiConfidence: Float = 0f
   var pinchRatio: Float = 1f
   var secondaryPinchRatio: Float = 1f
   var primaryHandConfidence: Float = 0f
   var isPrimaryPinching: Boolean = false
   var isSecondaryPinching: Boolean = false
+  var isDoublePinchScrolling: Boolean = false
   var isTwoHandPinching: Boolean = false
   var twoHandDistancePx: Float = 0f
   var twoHandNormalizedDistance: Float = 0f
@@ -81,11 +107,14 @@ class MutableGestureSnapshot {
     state = GestureState.IDLE
     primaryPose = HandPose.NONE
     secondaryPose = HandPose.NONE
+    aiHandClass = AiHandClass.NEUTRAL
+    aiConfidence = 0f
     pinchRatio = 1f
     secondaryPinchRatio = 1f
     primaryHandConfidence = 0f
     isPrimaryPinching = false
     isSecondaryPinching = false
+    isDoublePinchScrolling = false
     isTwoHandPinching = false
     twoHandDistancePx = 0f
     twoHandNormalizedDistance = 0f

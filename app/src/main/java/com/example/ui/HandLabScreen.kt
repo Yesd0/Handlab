@@ -202,13 +202,16 @@ private fun SpatialWorkspace(
   val settingsCallbacks =
     remember(viewModel) {
       SettingsAppCallbacks(
+        onToggleDesktopMode = viewModel::toggleDesktopMode,
         onSelectGlassStyle = viewModel::selectGlassStyle,
         onGlassOpacityChange = viewModel::updateGlassOpacity,
         onToggleSpatial3d = viewModel::toggleSpatial3d,
         onRecenter3dSpace = viewModel::recenter3dSpace,
+        onWalkNudge = viewModel::walkNudge,
         onSelectRoom = viewModel::selectRoom,
         onAddRoom = viewModel::addRoom,
         onSwitchCamera = viewModel::toggleCameraFacing,
+        onToggleAiHandAssist = viewModel::toggleAiHandAssist,
         onToggleAntiDip = viewModel::toggleAntiDip,
         onToggleErgonomicZone = viewModel::toggleErgonomicZone,
         onToggleSpatialSound = viewModel::toggleSpatialSound,
@@ -272,6 +275,7 @@ private fun SpatialWorkspace(
           roomName = activeRoomName,
           glassStyle = uiState.config.glassStyle,
           glassOpacity = uiState.config.glassOpacity,
+          desktopModeEnabled = uiState.config.desktopModeEnabled,
           isFocused = uiState.focusedWindowId == win.id,
           isBeingDragged = uiState.draggingWindowId == win.id,
           hoveredTargetId = uiState.hoveredTargetId,
@@ -280,6 +284,7 @@ private fun SpatialWorkspace(
           onFocus = { viewModel.focusWindow(win.id) },
           onClose = { viewModel.closeWindow(win.id) },
           onToggleWorldLock = { viewModel.toggleWindowWorldLock(win.id) },
+          onAdjustDepthMeters = { delta -> viewModel.adjustWindowDepth(win.id, delta) },
           onTouchDragDelta = { dx, dy -> viewModel.dragWindowByScreenDelta(win.id, dx, dy) },
           onTouchResizeDelta = { dx, dy -> viewModel.resizeWindowByPixels(win.id, dx, dy) },
           onUpdateNoteText = { text -> viewModel.updateWindowNoteText(win.id, text) },
