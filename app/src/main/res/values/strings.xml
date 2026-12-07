@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">HandLab</string>
+    <string name="camera_permission_title">Camera Access Required</string>
+    <string name="camera_permission_rationale">HandLab needs access to your camera to run real-time MediaPipe hand landmark tracking and gesture calibration.</string>
+    <string name="grant_camera_permission">Enable Camera</string>
+    <string name="open_app_settings">Open Settings</string>
+    <string name="switch_camera_cd">Switch between front and rear camera</string>
+    <string name="toggle_debug_panel_cd">Toggle debug and tuning panel</string>
+    <string name="close_debug_panel_cd">Close debug and tuning panel</string>
+    <string name="reset_defaults_cd">Reset tuning parameters to defaults</string>
+    <string name="reset_square_cd">Center test target</string>
+    <string name="model_missing_title">hand_landmarker.task Not Found</string>
+    <string name="model_missing_body">Place MediaPipe hand_landmarker.task in app/src/main/assets/ and rebuild to activate live hand tracking.</string>
+    <string name="test_target_label">PINCH TO DRAG</string>
+    <string name="test_target_grabbed">LOCKED</string>
+</resources>

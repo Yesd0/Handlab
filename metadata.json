@@ -1,0 +1,6 @@
+{
+  "name": "HandLab",
+  "description": "Precision camera hand-tracking, One Euro filtering, cursor prediction, and gesture calibration lab",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
